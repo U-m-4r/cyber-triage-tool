@@ -76,9 +76,42 @@ def parse_evtx(filepath, limit=None, max_seconds=60):
                     row['artifact_type'] = 'system_log'
                     row['record_id'] = i
                     row['EventID'] = int(row['EventID'])
+                    event = parsed['Event']
+                    data = (event.get('EventData') or {}).get('Data', [])
+                    if not isinstance(data, list):
+                        data = [data]
+                    fields = {}
+                    for index, item in enumerate(data):
+                        name = item.get('@Name', f'unnamed_{index}') if isinstance(item, dict) else f'unnamed_{index}'
+                        value = _text(item)
+                        if name in fields:
+                            previous = fields[name]
+                            fields[name] = (previous if isinstance(previous, list) else [previous]) + [value]
+                        else:
+                            fields[name] = value
+                    row['EventData'] = fields
+                    row['UserData'] = event.get('UserData') or {}
+                    # Promote only known fields; payload names cannot overwrite event identity.
+                    for name in ('Image', 'CommandLine', 'ParentImage', 'ParentCommandLine',
+                                 'ProcessId', 'ParentProcessId', 'User', 'IntegrityLevel',
+                                 'SourceImage', 'TargetImage', 'GrantedAccess', 'CallTrace',
+                                 'TargetUserName', 'IpAddress', 'LogonType', 'ServiceName',
+                                 'ImagePath', 'Status', 'SubStatus', 'Description'):
+                        if name in fields:
+                            row[name] = fields[name]
+                    sysmon = row['Provider'].casefold() == 'microsoft-windows-sysmon'
+                    description = ({1:'Process creation', 10:'Process access'}.get(row['EventID'])
+                                   if sysmon else {1102:'Security audit log cleared', 4624:'Successful logon',
+                                       4625:'Failed logon', 7045:'Service installed'}.get(row['EventID']))
+                    row['EventSummary'] = description or f"Event {row['EventID']} from {row['Provider']}"
+                    if fields.get('Image'):
+                        row['EventSummary'] += ': ' + _text(fields['Image'])
+                    elif fields.get('SourceImage'):
+                        row['EventSummary'] += ': ' + _text(fields['SourceImage']) + ' -> ' + _text(fields.get('TargetImage'))
                     # Preserve native EventRecordID; no raw signature is mapped to it.
                     # Hour rules only apply to actual login events with timestamps.
-                    if row['EventID'] in (4624, 4625) and len(row['TimeCreated']) >= 13:
+                    if (row['Provider'].casefold() == 'microsoft-windows-security-auditing'
+                            and row['EventID'] in (4624, 4625) and len(row['TimeCreated']) >= 13):
                         row['LoginHour'] = int(row['TimeCreated'][11:13])
                     rows.append(row)
                 else:

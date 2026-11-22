@@ -45,7 +45,7 @@ from ml.triage_engine import (evaluate_triage_signals, build_binary_signal,
                               STATUS_EVALUATED, STATUS_UNAVAILABLE, STATUS_NOT_EVALUATED)
 from backend.db import init_db, get_db, check_connection, close_db, DatabaseUnavailable
 from backend.config import load_config
-from backend.report_generator import generate_case_report
+from backend.report_generator import generate_case_report, event_report_context
 from backend import screening
 from evaluation.evaluate import (
     extract_binary_ground_truth,
@@ -213,6 +213,9 @@ def _case_response(case):
     result["dataMode"] = "demo" if _is_demo_case(case) else "live"
     result.setdefault("summary", {"narrative": result.get("description", ""), "facts": []})
     result.setdefault("evidence", {"sources": [], "pending": []})
+    sources = result['evidence'].get('sources', [])
+    result['ingestionStatus'] = ('COMPLETE' if sources and all(s.get('state') in
+        {'PARSED', 'COMPLETE', 'COMPLETED', 'PARTIAL'} for s in sources) else 'INCOMPLETE / NOT STARTED')
     result.setdefault("findings", [])
     result.setdefault("activity", [])
     return result
@@ -1088,6 +1091,7 @@ def _generate_and_serve_report(case_id):
         return _api_error(f"Case {case_id} not found", 404, "CASE_NOT_FOUND")
 
     case_record = _clean_mongo_doc(case)
+    case_record['event_report'] = event_report_context(db, case_id)
 
     try:
         pdf_bytes = generate_case_report(case_record)
@@ -1190,6 +1194,8 @@ def forensics_capabilities():
     return jsonify({
         "pcap": {"available": pcap_available,
                  "reason": "" if pcap_available else "Install a supported PCAP parser (scapy, or pyshark with tshark); exported flow CSVs remain supported."},
+        "limits": {"max_upload_bytes": current_app.config['MAX_CONTENT_LENGTH'],
+                   **current_app.config['SCREENING_LIMITS']},
         "evtx": {"available": evtx_parser.AVAILABLE, "reason": evtx_parser.UNAVAILABLE_REASON},
         "registry": {"available": registry_parser.AVAILABLE, "reason": registry_parser.UNAVAILABLE_REASON},
         "yara": {"available": yara_scanner.AVAILABLE and current_app.config.get('SCREENING_YARA_ENABLED', True),
@@ -1249,8 +1255,14 @@ def forensics_ingest():
                     'yara_matches':iocs, 'pe_ml':pe,
                     'scan_status':'MATCHED' if iocs else 'SCANNED_NO_MATCH' if yara_status['status']=='COMPLETED' else yara_status['status']}])
             elif evidence_type in ('evtx', 'registry'):
-                if custody['size_bytes'] > current_app.config.get('SCREENING_LIMITS', {}).get('max_parse_bytes', 16*1024*1024):
-                    return _api_error('Native host container exceeds bounded parser byte limit.', 413, 'PARSER_BYTE_LIMIT')
+                maximum = current_app.config.get('SCREENING_LIMITS', {}).get('max_parse_bytes', 16*1024*1024)
+                if custody['size_bytes'] > maximum:
+                    return _api_error(
+                        f"Native {evidence_type.upper()} parser maximum is {maximum} bytes "
+                        f"({maximum / 1024**2:g} MiB); file is {custody['size_bytes']} bytes. "
+                        "This is separate from the HTTP upload limit. No records were parsed. "
+                        "Export a smaller time range to a new file; preserve the original evidence.",
+                        413, 'PARSER_BYTE_LIMIT')
                 limit = current_app.config.get('SCREENING_LIMITS', {}).get('max_records', 100000)
                 parser = evtx_parser if evidence_type == 'evtx' else registry_parser
                 if not parser.AVAILABLE:

@@ -18,6 +18,7 @@ import { CASE_TABS } from '../data/navigation.js'
 import { fetchCase } from '../services/caseService.js'
 import '../styles/page.css'
 import './CaseWorkspacePage.css'
+import { subscribeCaseRefresh } from '../utils/caseRefresh.js'
 
 /** Case workspace: Evidence owns intake; other tabs read its persisted results. */
 export default function CaseWorkspacePage() {
@@ -35,12 +36,15 @@ function CaseWorkspace() {
     ? requestedTab
     : 'overview'
   const setActiveTab = tab => setParams({ tab })
-  const reload = async () => { const record = await fetchCase(caseId); setCaseRecord(record); setState(record ? 'ready' : 'missing') }
+  const [revision, setRevision] = useState(0)
+  const reload = async () => { setRevision(value => value + 1) }
   const [error, setError] = useState(null)
+
+  useEffect(() => subscribeCaseRefresh(window, document, () => setRevision(value => value + 1)), [])
 
   useEffect(() => {
     let cancelled = false
-    setState('loading')
+    setState(current => current === 'ready' ? 'ready' : 'loading')
     setError(null)
 
     fetchCase(caseId).then((record) => {
@@ -54,7 +58,7 @@ function CaseWorkspace() {
     return () => {
       cancelled = true
     }
-  }, [caseId])
+  }, [caseId, activeTab, revision])
 
   if (state === 'error') {
     return <div className="page" role="alert"><h1>Case unavailable</h1><p>{error}</p><Link to="/dashboard">Back to Dashboard</Link></div>
@@ -97,6 +101,8 @@ function CaseWorkspace() {
   return (
     <div className="page case-workspace">
       <CaseHeader caseRecord={caseRecord} />
+      <button type="button" onClick={reload}>Refresh case results</button>
+      <p>Evidence ingestion: {caseRecord.ingestionStatus || 'Not verified'}. Investigation workflow: {caseRecord.status} (examiner-managed; ingestion does not close the case). Check Evidence for partial scan coverage.</p>
       <CaseEditor caseRecord={caseRecord} onChange={reload} />
 
       <p className="case-workspace__workflow">Upload once in Evidence. Review parsed records in Artifacts, scoring in Analysis &amp; triage, events in Timeline, and connections in Relationships. Generate the current report in Reports.</p>
@@ -105,15 +111,15 @@ function CaseWorkspace() {
       {activeTab === 'overview' ? (
         <CaseOverview caseRecord={caseRecord} />
       ) : activeTab === 'artifacts' ? (
-        <CaseArtifacts key={caseId} caseRecord={caseRecord} />
+        <CaseArtifacts key={`${caseId}-${revision}`} caseRecord={caseRecord} />
       ) : activeTab === 'evidence' ? (
         <><IntakePanel key={`intake-${caseId}`} caseId={caseId} onComplete={reload} /><CaseEvidence caseRecord={caseRecord} /><IntakeHistory key={`history-${caseId}`} caseId={caseId} revision={caseRecord.lastActivity?.at} /></>
       ) : activeTab === 'timeline' ? (
-        <CaseTimeline caseRecord={caseRecord} />
+        <CaseTimeline key={revision} caseRecord={caseRecord} />
       ) : activeTab === 'ioc-graph' ? (
         <CaseIoc caseRecord={caseRecord} />
       ) : activeTab === 'reports' ? (
-        <CaseReports caseRecord={caseRecord} />
+        <CaseReports key={revision} caseRecord={caseRecord} />
       ) : activeTab === 'analysis' ? (
         <CaseAnalysis
           caseRecord={caseRecord}

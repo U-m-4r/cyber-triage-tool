@@ -28,7 +28,7 @@ function artifactDetail(a) {
     case 'file':
       return a.FilePath || a.FileName || '—'
     case 'system_log':
-      return `EventID ${a.EventID ?? '—'} · ${a.FailedLogins ?? '—'} failed logins`
+      return `EventID ${a.EventID ?? '—'} · ${a.Provider || 'Provider not recorded'} · ${a.TimeCreated || 'Time not recorded'} · ${a.EventSummary || 'Historical event; summary not recorded'}`
     case 'network':
       return `${a['Flow Packets/s'] ?? '—'} pkt/s · ${a['Flow Bytes/s'] ?? '—'} B/s`
     default:

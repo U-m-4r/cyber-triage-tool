@@ -84,7 +84,7 @@ def activity(db, case_id, message, kind="note"):
 
 def finding(doc):
     rules = doc.get("matched_rules")
-    label = doc.get("FilePath") or doc.get("FileName") or doc.get("RegistryKey") or doc.get("Source IP")
+    label = doc.get('EventSummary') or doc.get("FilePath") or doc.get("FileName") or doc.get("RegistryKey") or doc.get("Source IP")
     if rules and rules != "None":
         title = f"{label}: {rules}" if label else rules
     else:
@@ -187,7 +187,7 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
                     if indicator.get('risk_score', 0) > (maximum or 0):
                         maximum, severity = indicator['risk_score'], indicator['priority']
             db.cases.update_one({"id": case_id}, {"$set": {
-                "findings": [finding(d) for d in top], "threatScore": maximum, "severity": severity,
+                "findings": [finding(d) for d in top if d.get('risk_score', 0) > 0], "threatScore": maximum, "severity": severity,
                 "scoredAt": stamp, "counts.criticalFindings": sum(b["count"] for b in bands if b["_id"] == "CRITICAL"),
                 "artifactPriorities": [{"severity": b["_id"], "count": b["count"]} for b in bands]}})
             activity(db, case_id, f"Ingested {custody['original_filename']}: {len(docs)} records ({kind}).", "ingest")

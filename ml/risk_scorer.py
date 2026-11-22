@@ -1,6 +1,8 @@
 import numpy as np
 import pandas as pd
 import logging
+import ntpath
+import re
 
 from ml.detector import minmax_normalize_scores
 
@@ -15,6 +17,8 @@ RULES = {
         'low_packet_size':     {'weight': 0.4, 'label': 'Low Packet Size'},
     },
     'system_log': {
+        'failed_logon_event': {'weight': 0.25, 'label': 'Failed Logon Event (4625; review, not proof of attack)'},
+        'sysmon_akagi_parent': {'weight': 0.75, 'label': 'Elevated Process With Akagi Parent (Sysmon 1; review)'},
         'audit_log_cleared':   {'weight': 0.9, 'label': 'Security Audit Log Cleared'},
         'service_installed':   {'weight': 0.6, 'label': 'Service Installation Requires Review'},
         'high_failed_logins':  {'weight': 0.9, 'label': 'High Failed Logins'},
@@ -93,11 +97,25 @@ class RiskScorer:
 
             elif artifact_type == 'system_log':
                 # Event identity is an indicator, not proof of malicious intent.
-                event = str(row.get('EventID', ''))
+                event = str(row.get('EventID', '')).removesuffix('.0')
+                provider = str(row.get('Provider') or '').casefold()
                 for number, rule in (('1102', 'audit_log_cleared'), ('7045', 'service_installed')):
-                    if event == number:
+                    expected = ({'microsoft-windows-eventlog', 'microsoft-windows-security-auditing'}
+                                if number == '1102' else {'service control manager'})
+                    if event == number and (not provider or provider in expected):
                         rule_score += RULES['system_log'][rule]['weight']
                         matched_rules.append(RULES['system_log'][rule]['label'])
+                if event == '4625' and (not provider or provider == 'microsoft-windows-security-auditing'):
+                    rule_score += RULES['system_log']['failed_logon_event']['weight']
+                    matched_rules.append(RULES['system_log']['failed_logon_event']['label'])
+                parent = ntpath.basename(str(row.get('ParentImage') or '')).casefold()
+                command = str(row.get('ParentCommandLine') or '')
+                if (provider == 'microsoft-windows-sysmon' and event == '1'
+                        and parent in {'akagi.exe', 'akagi64.exe', 'akagi_64.exe', 'akagi32.exe', 'akagi_32.exe'}
+                        and str(row.get('IntegrityLevel') or '').casefold() in {'high', 'system'}
+                        and row.get('Image') and re.search(r'(?i)\bakagi(?:_?(?:32|64))?\.exe["\s]+\d+\b', command)):
+                    rule_score += RULES['system_log']['sysmon_akagi_parent']['weight']
+                    matched_rules.append(RULES['system_log']['sysmon_akagi_parent']['label'])
                 if row.get('FailedLogins', 0) > 5:
                     rule_score += RULES['system_log']['high_failed_logins']['weight']
                     matched_rules.append(RULES['system_log']['high_failed_logins']['label'])

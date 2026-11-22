@@ -2,6 +2,7 @@ import { useState } from 'react'
 import useApi from '../../hooks/useApi.js'
 import { postFile } from '../../services/apiClient.js'
 import ScreeningSummary from './ScreeningSummary.jsx'
+import { bytesLabel, uploadSizeError } from '../../utils/uploadLimits.js'
 
 const OPTIONS = [
   ['cicids2017', 'CICIDS2017 network-flow CSV', '.csv'],
@@ -45,7 +46,8 @@ export default function IntakePanel({ caseId, onComplete, networkOnly = false })
     setError(null); setResult(null)
     const extensions = OPTIONS.find(o => o[0] === kind)[2].split(',')
     if (!file.size || !extensions.includes(`.${ext}`)) { setError('Select a nonempty file in the indicated format.'); return }
-    if (file.size > (health.data?.max_upload_bytes || 128 * 1024 * 1024)) { setError('File exceeds the backend upload limit.'); return }
+    const sizeError = uploadSizeError(file, kind, capabilities.data?.limits || {max_upload_bytes: health.data?.max_upload_bytes || 128 * 1024 * 1024})
+    if (sizeError) { setError(sizeError); return }
     setPending(true)
     try {
       const path = ['cicids2017','cicids2018'].includes(kind) ? '/analyze' : ['native','pe'].includes(kind) ? '/forensics/ingest' : '/ingest'
@@ -73,6 +75,8 @@ export default function IntakePanel({ caseId, onComplete, networkOnly = false })
       </select></label>}
       {network && selectedModel && <p>Selected: {selectedModel.name} · {selectedModel.model_id} · threshold {selectedModel.active_threshold}. Scores are not accuracy.</p>}
       {kind === 'cicids2018' && <p>CSE-CIC-IDS2018 adapter v1 uses the original flow measurements and frozen detector threshold. Feature compatibility is conditional because the dataset's exact extractor build is unavailable. Invalid required measurements are reported and excluded.</p>}
+      {capabilities.data?.limits && <p>HTTP upload maximum: {bytesLabel(capabilities.data.limits.max_upload_bytes)}.
+        {kind === 'native' && <> Native EVTX / registry parser maximum: {bytesLabel(capabilities.data.limits.max_parse_bytes)}; up to {capabilities.data.limits.max_records} records and {capabilities.data.limits.max_parser_seconds} seconds. Incomplete parsing is reported as partial. Export a smaller time range to a new file if needed; preserve the original evidence.</>}</p>}
       <label>Evidence file<input key={kind} type="file" accept={OPTIONS.find(o => o[0] === kind)[2]} disabled={pending}
         onChange={e => { setFile(e.target.files?.[0] || null); setResult(null); setError(null) }} /></label>
       <button disabled={pending || !file || Boolean(unavailable)}>{pending ? 'Processing…' : 'Upload and process'}</button>

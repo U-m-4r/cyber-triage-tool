@@ -43,7 +43,7 @@ export async function request(path, options = {}) {
   const token = getSession()?.apiToken
   if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
   try {
-    response = await fetch(`${BASE_URL}${path}`, { ...fetchOptions, headers })
+    response = await fetch(`${BASE_URL}${path}`, { cache: 'no-store', ...fetchOptions, headers })
   } catch (cause) {
     if (cause.name === 'AbortError') throw cause
     throw new ApiError('Unable to reach the Cyber Triage backend.', {
