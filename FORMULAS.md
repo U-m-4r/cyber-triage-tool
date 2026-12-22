@@ -1,5 +1,9 @@
 # FORMULAS.md
 
+Current model-bound network heuristic thresholds are specified in
+[benign-training-range network rules](#benign-training-range-network-rules).
+Older hard-coded cutoffs remain the legacy/default policy for other paths.
+
 Single source of truth for every mathematical formula, scoring weight, threshold,
 and statistical method used in this project. Each entry gives the formula, its
 plain-English meaning, where it is used (`file:line`), and a citation.
@@ -143,4 +147,31 @@ work are listed with full detail inline.
   full-fusion branch at `ml/risk_scorer.py:192` reuses section 3.
 - **Citation:** no new formula — rescale + cap of the existing rule score; fusion
   weights per [Ross2016] and section 3 when anomaly scores are present.
+
+## Benign-training-range network rules
+
+This is a project-specific heuristic policy, not an externally standardized
+maliciousness threshold. Let T be the unique numeric benign vectors in the
+approved training partition. For packet rate, flow duration and byte rate,
+the new model-bound policy uses t_j = max(x_ij for i in T); the low packet-size
+boundary is min(x_i,PacketLengthMean for i in T), which is zero in this source.
+High-value rules match strictly above their boundary and the small-packet rule
+strictly below it. Consequently the small-packet rule does not flag valid
+nonnegative values. Weights 0.8 / 0.6 / 0.7 / 0.4, capped rule sum 1.0, and
+60/40 anomaly/rule fusion are unchanged.
+
+Only benign training values determine these cutoffs. Validation Top-10% and
+Top-25% retrieval select among declared candidates; both must meet IF-only
+retrieval and improve on legacy fusion. The first search failed; the conservative
+maximum-range refinement passed. Test labels do not choose the cutoffs, but
+the test partition had already been examined, so this is exploratory evidence.
+It shows no extra Top-K benefit over IF alone and does not improve or establish
+external classification/generalization. Legacy constants remain active for
+unmatched model versions, supervised models and unsupported/external paths.
+
+- Used in: `ml/network_rule_policy.py`, `ml/risk_scorer.py`, and
+  `scripts/calibrate_network_rules.py`.
+- Exact frozen values, model/dataset hashes and validation receipt:
+  `ml/policies/network_rule_policy_v1.json`.
+- Project evidence and limitations: `docs/project-hardening.md`.
 

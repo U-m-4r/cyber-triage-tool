@@ -103,6 +103,7 @@ function CaseWorkspace() {
       <CaseHeader caseRecord={caseRecord} />
       <button type="button" onClick={reload}>Refresh case results</button>
       <p>Evidence ingestion: {caseRecord.ingestionStatus || 'Not verified'}. Investigation workflow: {caseRecord.status} (examiner-managed; ingestion does not close the case). Check Evidence for partial scan coverage.</p>
+      {caseRecord.pendingIntakes?.map(intake => <p role="alert" key={intake.id}>Intake {intake.id}: {intake.status}. {intake.recovery || 'Processing is incomplete; inspect intake history before retrying.'}</p>)}
       <CaseEditor caseRecord={caseRecord} onChange={reload} />
 
       <p className="case-workspace__workflow">Upload once in Evidence. Review parsed records in Artifacts, scoring in Analysis &amp; triage, events in Timeline, and connections in Relationships. Generate the current report in Reports.</p>

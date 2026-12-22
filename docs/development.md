@@ -57,7 +57,15 @@ Set `DB_MODE=disabled` explicitly for stateless local parser/ML work without
 MongoDB. Case-linked uploads, case APIs, artifact retrieval and reporting require
 the database. Transient database outages recover on later requests, without
 restarting or relying on a stale startup flag. Writes that fail return an error;
-multi-document operations are not yet transactional and may require reconciliation.
+multi-document intake uses a durable retry journal, stable record IDs and a
+per-case publication lock, rather than requiring a replica-set transaction.
+Retry the same file/configuration (or the same `Idempotency-Key`) to resume a
+failed intake without duplicating artifacts or custody. Concurrent publication
+to the same case is refused. Incomplete new intakes are visible and block new
+report generation. After a worker process crashes, run
+`python -m flask --app backend.app recover-intake IN-...`; the command refuses
+to unlock while its owning process still exists or cannot be verified.
+See [hardening](project-hardening.md) for archive backup and migration limits.
 
 Frontend, in a second terminal:
 

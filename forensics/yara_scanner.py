@@ -62,6 +62,23 @@ def ruleset_id(rules_dir=DEFAULT_RULES_DIR):
     return digest.hexdigest()
 
 
+def inventory(rules_dir=DEFAULT_RULES_DIR):
+    """Inventory of actual compiled rules, with original source and scope labels."""
+    files = _collect_rule_files(rules_dir)
+    compiled = compile_rules(rules_dir)
+    rules = []
+    if compiled is not None:
+        # Compile per file only for source attribution. Scanning still compiles
+        # the configured directory as a whole, including its namespaces.
+        for namespace, path in files.items():
+            for rule in yara.compile(filepaths={namespace:path}):
+                rules.append({'name':rule.identifier, 'source':os.path.relpath(path,rules_dir).replace(os.sep,'/'),
+                              'meta':dict(rule.meta), 'tags':list(rule.tags), 'enabled':True})
+    return {'directory':str(rules_dir), 'ruleset_id':ruleset_id(rules_dir),
+            'compiled_rules':len(rules), 'rules':rules,
+            'limitation':'Narrow byte-pattern review indicators; zero matches do not establish safety.'}
+
+
 def scan_bytes(data, compiled_rules, target, timeout=10):
     """Scan a complete bounded file; target is its original evidence location."""
     if not AVAILABLE:

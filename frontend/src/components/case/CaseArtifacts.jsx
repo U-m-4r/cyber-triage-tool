@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import SeverityBadge from '../ui/SeverityBadge.jsx'
 import useApi from '../../hooks/useApi.js'
+import FindingReview from './FindingReview.jsx'
 import './CaseArtifacts.css'
 
 const TYPE_OPTIONS = [
@@ -45,9 +46,10 @@ export default function CaseArtifacts({ caseRecord, onChange }) {
   const [type, setType] = useState('')
   const [severity, setSeverity] = useState('')
   const [query, setQuery] = useState('')
+  const [view, setView] = useState('all')
   const [offset, setOffset] = useState(0)
   const [revision, refresh] = useState(0)
-  const params = new URLSearchParams({ type, severity, q: query, offset, limit: 25,
+  const params = new URLSearchParams({ type, severity, view, q: query, offset, limit: 25,
     ...(caseRecord?.id ? { case_id: caseRecord.id } : {}) })
   const { data, loading, error } = useApi(`/artifacts?${params}`, revision)
   function filter(setter, value) { setter(value); setOffset(0) }
@@ -57,16 +59,26 @@ export default function CaseArtifacts({ caseRecord, onChange }) {
       YARA findings, ML model scores, and final triage risk are separate signals; none establishes proof of compromise.</p>
     {caseRecord && <p>Upload files in the Evidence tab. This explorer shows the resulting stored artifacts.</p>}
     <div className="integration-controls"><input aria-label="Search artifacts" placeholder="Search source, path, rules" value={query} onChange={e => filter(setQuery, e.target.value)} />
+      <select className="artifacts-select" aria-label="Detection view" value={view} onChange={e => filter(setView, e.target.value)}>
+        <option value="all">All artifacts · combined risk</option>
+        <option value="if_anomaly">Isolation Forest · anomaly ranking</option>
+        <option value="network_flags">Network model flags</option>
+        <option value="rule_matches">Rule matches</option>
+      </select>
       <button onClick={() => refresh(v => v + 1)}>Refresh artifacts</button></div>
+    {view === 'if_anomaly' && <p>Network flows ordered by saved IF decision score, lowest first. Negative scores indicate anomalies at the original threshold.
+      This includes normal decisions and excludes artifacts without a recorded IF score. Compare scores within the same model version; model IDs appear below.</p>}
+    {view === 'network_flags' && <p>Saved network anomaly or attack decisions, including those with low combined risk. Historical artifacts without a recorded model decision are excluded.</p>}
+    {view === 'rule_matches' && <p>Artifacts with recorded YARA or forensic rule matches. Model-only flags are available in the network model view.</p>}
     {error && <p role="alert">Artifacts unavailable: {error}</p>}
     {!error && <ArtifactTable rows={data?.artifacts || []} total={data?.total || 0} loading={loading}
-      type={type} setType={v => filter(setType, v)} severity={severity} setSeverity={v => filter(setSeverity, v)} />}
+      type={type} setType={v => filter(setType, v)} severity={severity} setSeverity={v => filter(setSeverity, v)} onReview={() => refresh(v => v + 1)} />}
     <div className="integration-controls"><button disabled={!offset || loading} onClick={() => setOffset(v => Math.max(0, v - 25))}>Previous</button>
       <span>Page {Math.floor(offset / 25) + 1}</span><button disabled={loading || !data || offset + 25 >= data.total} onClick={() => setOffset(v => v + 25)}>Next</button></div>
   </div>
 }
 
-export function ArtifactTable({ rows, total, loading, type, setType, severity, setSeverity }) {
+export function ArtifactTable({ rows, total, loading, type, setType, severity, setSeverity, onReview }) {
   return (
     <section className="artifacts-explorer">
       <div className="artifacts-toolbar">
@@ -116,7 +128,7 @@ export function ArtifactTable({ rows, total, loading, type, setType, severity, s
             <tbody>
               {rows.map((a) => (
                 <tr key={a.artifact_id}>
-                  <td><SeverityBadge severity={a.priority} size="sm" /></td>
+                  <td><SeverityBadge severity={a.priority} size="sm" /><FindingReview caseId={a.case_id} artifactId={a.artifact_id} reviewed={a.reviewed} onChange={onReview} /></td>
                   <td className="artifacts-risk">{a.risk_score}</td>
                   <td className="artifacts-model"><span>{a.pe_ml ? `PE ML: ${a.pe_ml.status}` : a.prediction || 'Rules only'}</span>
                     {a.pe_ml?.status === 'CLASSIFIED' && <div>{a.pe_ml.prediction} · model score {a.pe_ml.model_score?.toFixed(6)} · threshold {a.pe_ml.threshold}<p>Not calibrated confidence</p><p>{a.pe_ml.model_id}</p><p>{a.pe_ml.file_type}</p></div>}
@@ -130,6 +142,9 @@ export function ArtifactTable({ rows, total, loading, type, setType, severity, s
                       <p>Evidence SHA-256: {a.evidence_sha256 || 'Not recorded'}</p>
                       <p>Artifact: {a.artifact_id} · record: {a.RecordID || (a.record_id ?? 'Not recorded')} · source row: {a.source_row ?? 'Not recorded'}</p>
                       <p>{a.risk_explanation || 'Priority explanation was not recorded for this historical artifact.'}</p>
+                      {a.network_rule_policy && <><p>Network heuristic policy: {a.network_rule_policy.id}</p>
+                        {Object.entries(a.network_rule_policy.thresholds).map(([field, value]) => <p key={field}>{field}: {value}</p>)}
+                        <p>{a.network_rule_policy.interpretation}</p></>}
                       {Object.keys(a.scanner_coverage || {}).length ? Object.entries(a.scanner_coverage).map(([scanner, status]) => <p key={scanner}>{scanner}: {status}</p>) : <p>Screening coverage was not recorded.</p>}
                     </details>
                     {a.scan_status && <details><summary>{a.scan_status}</summary>

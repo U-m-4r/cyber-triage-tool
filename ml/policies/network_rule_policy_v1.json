@@ -1,0 +1,125 @@
+{
+  "schema_version": "network-rule-policy-v1",
+  "selected": {
+    "quantile": 1.0,
+    "low_packet_enabled": true,
+    "thresholds": {
+      "Flow Packets/s": 4000000.0,
+      "Flow Duration": 119999998.0,
+      "Flow Bytes/s": 2071000000.0,
+      "Packet Length Mean": 0.0
+    },
+    "validation": {
+      "0.1": 0.1677619258401716,
+      "0.25": 0.71325206850761
+    },
+    "gate": true
+  },
+  "candidates": [
+    {
+      "quantile": 0.9995,
+      "low_packet_enabled": true,
+      "thresholds": {
+        "Flow Packets/s": 750000.0,
+        "Flow Duration": 119985527.94,
+        "Flow Bytes/s": 54188400.00000782,
+        "Packet Length Mean": 0.0
+      },
+      "validation": {
+        "0.1": 0.16721713371241786,
+        "0.25": 0.7131499199836563
+      },
+      "gate": false
+    },
+    {
+      "quantile": 0.9995,
+      "low_packet_enabled": false,
+      "thresholds": {
+        "Flow Packets/s": 750000.0,
+        "Flow Duration": 119985527.94,
+        "Flow Bytes/s": 54188400.00000782,
+        "Packet Length Mean": 0.0
+      },
+      "validation": {
+        "0.1": 0.16721713371241786,
+        "0.25": 0.7131499199836563
+      },
+      "gate": false
+    },
+    {
+      "quantile": 0.9999,
+      "low_packet_enabled": true,
+      "thresholds": {
+        "Flow Packets/s": 2000000.0,
+        "Flow Duration": 119999331.6652,
+        "Flow Bytes/s": 147775768.42103118,
+        "Packet Length Mean": 0.0
+      },
+      "validation": {
+        "0.1": 0.16757465354625625,
+        "0.25": 0.7132350437536178
+      },
+      "gate": false
+    },
+    {
+      "quantile": 0.9999,
+      "low_packet_enabled": false,
+      "thresholds": {
+        "Flow Packets/s": 2000000.0,
+        "Flow Duration": 119999331.6652,
+        "Flow Bytes/s": 147775768.42103118,
+        "Packet Length Mean": 0.0
+      },
+      "validation": {
+        "0.1": 0.16757465354625625,
+        "0.25": 0.7132350437536178
+      },
+      "gate": false
+    },
+    {
+      "quantile": 1.0,
+      "low_packet_enabled": true,
+      "thresholds": {
+        "Flow Packets/s": 4000000.0,
+        "Flow Duration": 119999998.0,
+        "Flow Bytes/s": 2071000000.0,
+        "Packet Length Mean": 0.0
+      },
+      "validation": {
+        "0.1": 0.1677619258401716,
+        "0.25": 0.71325206850761
+      },
+      "gate": true
+    },
+    {
+      "quantile": 1.0,
+      "low_packet_enabled": false,
+      "thresholds": {
+        "Flow Packets/s": 4000000.0,
+        "Flow Duration": 119999998.0,
+        "Flow Bytes/s": 2071000000.0,
+        "Packet Length Mean": 0.0
+      },
+      "validation": {
+        "0.1": 0.1677619258401716,
+        "0.25": 0.71325206850761
+      },
+      "gate": true
+    }
+  ],
+  "baseline_model_sha256": "8602d9e6f57d347a10ebbca7290ad2bc75892f9c7f8b29dcc97c2fea20035c0d",
+  "model_id": "iforest-65dd0b57a2b1a2020a0b",
+  "dataset_sha256": "0ce5a39edffcde3fce59d0dc4aabc9b1f6acab2c626fd7163be9c694f224c292",
+  "training_rows": 1051117,
+  "original_validation": {
+    "0.1": 0.10854983145493548,
+    "0.25": 0.21847866798324764
+  },
+  "if_only_validation": {
+    "0.1": 0.1677619258401716,
+    "0.25": 0.71325206850761
+  },
+  "formula": "0.6 * batch minmax IF anomaly + 0.4 * capped heuristic score",
+  "deployment_eligible": true,
+  "limitations": "Exploratory internal validation after an initial failed search. Test partition had previously been inspected. No claim of independent generalization; threshold changes affect heuristics only. Same 11 features, frozen IF/scaler/decision threshold, 60/40 weights. Training maximum thresholds contribute no demonstrated Top-K benefit over IF alone on this benchmark."
+}

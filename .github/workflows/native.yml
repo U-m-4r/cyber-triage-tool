@@ -1,0 +1,31 @@
+name: Native and persistence verification
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mongo:
+        image: mongo:8.0
+        ports:
+          - 27018:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: sudo apt-get update && sudo apt-get install -y libyara-dev libtsk-dev
+      - run: python -m venv .venv
+      - run: .venv/bin/python -m pip install -r requirements/dev.txt -r requirements/network-ml.txt -r requirements/optional.txt pyfatfs==1.1.0 'setuptools<81'
+      - run: .venv/bin/python -m scripts.acquire_network_models
+      - run: .venv/bin/python -m pytest -q --run-integration --junitxml=.test-artifacts/native-junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-test-results
+          path: .test-artifacts/native-junit.xml

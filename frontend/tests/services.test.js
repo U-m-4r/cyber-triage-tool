@@ -5,7 +5,7 @@ import { fetchCase } from '../src/services/caseService.js'
 import { fetchArtifacts } from '../src/services/artifactService.js'
 import { fetchActiveInvestigations, fetchDashboardMetrics, fetchTriageSummary, invalidateDashboardCache } from '../src/services/dashboardService.js'
 import { request } from '../src/services/apiClient.js'
-import { generateReport } from '../src/services/triageService.js'
+import { generateReport, downloadArchivedReport } from '../src/services/triageService.js'
 import { authenticate, getSession } from '../src/services/authService.js'
 import { postFile } from '../src/services/apiClient.js'
 import { createCase, updateCase, addNote } from '../src/services/caseService.js'
@@ -39,6 +39,30 @@ test('only case 404 maps to a missing case', async () => {
 test('database failure cannot look like an empty artifact collection', async () => {
   globalThis.fetch = async () => Response.json({ error: { code: 'DB_UNAVAILABLE', message: 'Database unavailable' } }, { status: 503 })
   await assert.rejects(fetchArtifacts(), { status: 503 })
+})
+
+test('artifact detection views and pagination are requested from the server', async () => {
+  globalThis.fetch = async url => {
+    const params = new URL(url, 'http://localhost').searchParams
+    assert.equal(params.get('case_id'), 'UNIT')
+    assert.equal(params.get('view'), 'if_anomaly')
+    assert.equal(params.get('offset'), '25')
+    assert.equal(params.get('limit'), '25')
+    return Response.json({ total: 31, artifacts: [{ artifact_id: 'ART-low-risk' }] })
+  }
+  const result = await fetchArtifacts({ caseId: 'UNIT', view: 'if_anomaly', offset: 25, limit: 25 })
+  assert.equal(result.total, 31)
+  assert.equal(result.artifacts[0].artifact_id, 'ART-low-risk')
+})
+
+test('archived report download requests original bytes without generating a new report', async () => {
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, '/api/reports/CASE-one/REPORT-one')
+    assert.equal(options.method, undefined)
+    return new Response('%PDF-original', {headers:{'content-type':'application/pdf'}})
+  }
+  const result = await downloadArchivedReport('CASE-one','REPORT-one')
+  assert.equal(await result.text(), '%PDF-original')
 })
 
 test('dashboard failures propagate and a subsequent retry can recover', async () => {

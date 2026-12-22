@@ -119,6 +119,7 @@ def load_config(overrides=None):
             "yara_timeout": 10,
         },
         "TEMP_DIR": str(ROOT / (".test-artifacts/uploads" if testing else "temp")),
+        "ARCHIVE_DIR": "" if testing else os.getenv("CYBER_TRIAGE_ARCHIVE_DIR", ""),
         "MODEL_PATH": str(ROOT / "models/cicids2017_baseline.joblib"),
         "SUPERVISED_MODEL_PATH": str(ROOT / "models/supervised_binary.joblib"),
         "SUPERVISED_DETECTOR_ENABLED": boolean(os.getenv("SUPERVISED_DETECTOR_ENABLED", "false")),

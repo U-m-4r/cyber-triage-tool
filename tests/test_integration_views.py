@@ -97,12 +97,13 @@ def test_dashboard_uses_database_aggregates_not_seeded_metrics(client, monkeypat
 
 def test_intake_failure_is_not_confirmed_and_keeps_failure_history():
     db = MagicMock()
-    db.artifacts.insert_many.side_effect = RuntimeError('write failed')
+    db.artifacts.bulk_write.side_effect = RuntimeError('write failed')
     custody = {'original_filename': 'unit.csv', 'size_bytes': 12, 'ingested_at': 'test', 'sha256': 'a' * 64}
     with pytest.raises(RuntimeError):
         persist_intake(db, [{'priority': 'LOW'}], None, custody, 'file')
     assert db.ingestions.insert_one.call_args.args[0]['status'] == 'processing'
-    assert db.ingestions.update_one.call_args.args[1] == {'$set': {'status': 'failed'}}
+    assert db.ingestions.update_one.call_args.args[1]['$set']['status'] == 'failed'
+    assert 'Retry' in db.ingestions.update_one.call_args.args[1]['$set']['recovery']
 
 
 def test_case_upload_uses_original_filename_and_shared_intake(client, monkeypatch):

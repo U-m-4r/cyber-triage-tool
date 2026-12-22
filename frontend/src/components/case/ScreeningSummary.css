@@ -1,0 +1,28 @@
+.screening-summary__table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.screening-summary__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: left;
+}
+
+.screening-summary__table caption {
+  text-align: left;
+  padding: 8px 0;
+  color: var(--text-secondary);
+}
+
+.screening-summary__table th,
+.screening-summary__table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+
+.screening-summary__table th {
+  font-weight: 600;
+}

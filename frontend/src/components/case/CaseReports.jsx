@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import Icon from '../ui/Icon.jsx'
-import { generateReport, listReports } from '../../services/triageService.js'
+import { generateReport, listReports, downloadArchivedReport } from '../../services/triageService.js'
 import './CaseReports.css'
 
 /**
@@ -40,26 +40,27 @@ export default function CaseReports({ caseRecord }) {
     return () => { cancelled = true }
   }, [caseId])
 
-  async function handleGenerate() {
+  async function handleGenerate(archived = null) {
     if (generating || !caseId) return
     setGenerating(true)
     setError(null)
     setSuccess(null)
 
     try {
-      const blob = await generateReport(caseId)
+      const isArchive = Boolean(archived?.id && archived?.pdf_archive)
+      const blob = isArchive ? await downloadArchivedReport(caseId, archived.id) : await generateReport(caseId)
 
       // Trigger download
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `CyberTriage_${caseId}_${new Date().toISOString().slice(0, 19).replace(/[:-]/g, '')}.pdf`
+      a.download = isArchive ? `${archived.id}.pdf` : `CyberTriage_${caseId}_${new Date().toISOString().slice(0, 19).replace(/[:-]/g, '')}.pdf`
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)
       URL.revokeObjectURL(url)
 
-      setSuccess('Report generated and downloaded successfully.')
+      setSuccess(isArchive ? 'Original archived PDF verified and downloaded.' : 'Report generated, archived and downloaded successfully.')
 
       // Refresh report history
       listReports(caseId)
@@ -137,8 +138,8 @@ export default function CaseReports({ caseRecord }) {
           Report History
         </h2>
         <p className="case-reports__description">
-          This is an audit history of generated reports. Historical PDF files are not retained;
-          the action below generates a fresh report from the current investigation record.
+          New reports retain the original PDF and a frozen case snapshot with SHA-256 hashes.
+          Downloading an archived report returns those original bytes. Older metadata-only entries cannot reproduce their original PDF.
         </p>
 
         {loadingHistory ? (
@@ -162,6 +163,7 @@ export default function CaseReports({ caseRecord }) {
                 <tr key={idx}>
                   <td className="mono">
                     {new Date(report.generated_at).toLocaleString()}
+                    {report.sha256 && <details><summary>PDF SHA-256</summary><code style={{overflowWrap:'anywhere'}}>{report.sha256}</code></details>}
                   </td>
                   <td>
                     {report.size_bytes
@@ -171,11 +173,11 @@ export default function CaseReports({ caseRecord }) {
                   <td>
                     <button
                       className="case-reports__download-btn"
-                      onClick={handleDirectDownload}
-                      disabled={generating}
+                      onClick={() => handleGenerate(report)}
+                      disabled={generating || !report.pdf_archive}
                     >
                       <Icon name="arrowRight" size={12} />
-                      Generate current report
+                      {report.pdf_archive ? 'Download original PDF' : 'Original not archived'}
                     </button>
                   </td>
                 </tr>

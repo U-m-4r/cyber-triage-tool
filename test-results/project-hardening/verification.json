@@ -1,0 +1,105 @@
+{
+  "date": "2026-11-22",
+  "backend": {
+    "passed": 511,
+    "skipped": 1,
+    "failed": 0,
+    "errors": 0,
+    "seconds": 68.391,
+    "scope": "Full suite including native parsers, disposable MongoDB and model lifecycle tests; real Sysmon fixture enabled",
+    "skip_reason": "Primary manifest-linked forensic image fixture unavailable; controlled NTFS/EWF/FAT tests passed"
+  },
+  "frontend": {
+    "tests_passed": 37,
+    "production_build": "PASS",
+    "render_checks": {
+      "artifact_rows": 7,
+      "event_timestamps_rendered": true,
+      "review_controls_rendered": true,
+      "original_download_control_rendered": true,
+      "coverage_rendered": true,
+      "archival_report_explanation_rendered": true,
+      "method": "Actual React components server-rendered with saved API data; not browser interaction acceptance"
+    },
+    "browser_interaction_acceptance": "Not performed; actual components server-rendered with saved API data"
+  },
+  "static_checks": {
+    "python_files_parsed": 160,
+    "pip_check": "PASS",
+    "configured_ruff_checks": "PASS",
+    "config_validation": "PASS",
+    "git_diff_check": "PASS"
+  },
+  "genuine_sysmon": {
+    "events": 7,
+    "matched_events": 1,
+    "matched_rules": [
+      "Elevated Process With Akagi Parent (Sysmon 1; review)"
+    ],
+    "original_sha256": "1de3775180143fd5d956bae48f572367534ae8c10f6ffbe98dd4b4e0e47e0fa1",
+    "original_unchanged": true,
+    "original_download_verified": true,
+    "repeat_upload_no_duplicates": true,
+    "event_timestamps_verified": true,
+    "reviewed_state_saved": true,
+    "pdf_sha256": "093bdd9a6c1aef00b7e886db9119d4a9d9aeebcc5f645618dcd16e72b04aa561",
+    "archived_pdf_identical_after_case_change": true,
+    "case_counts": {
+      "artifacts": 7,
+      "criticalFindings": 1,
+      "evidence": 1,
+      "iocs": 0
+    },
+    "database": "cyber_triage_test_457ecd82348d408680dd38148879c16f",
+    "database_scope": "Disposable dedicated-port UUID database; removed after verification"
+  },
+  "pdf_qa": {
+    "pages": 2,
+    "rendered": "Poppler",
+    "both_pages_visually_inspected": true,
+    "path": ".test-artifacts/project-hardening/sysmon-final-20261122/report.pdf"
+  },
+  "models": {
+    "cicids2017_baseline.joblib": {
+      "sha256": "8602d9e6f57d347a10ebbca7290ad2bc75892f9c7f8b29dcc97c2fea20035c0d",
+      "unchanged": true
+    },
+    "supervised_binary.joblib": {
+      "sha256": "ee4bc46fee3d1957bd080246c84bf6dedee246b25d29c1ecd6dfaf63d2100e3f",
+      "unchanged": true
+    }
+  },
+  "network_rule_policy": {
+    "path": "ml/policies/network_rule_policy_v1.json",
+    "formula": "Unchanged independent 60/40 fusion",
+    "decision_thresholds": "Unchanged",
+    "test_results": {
+      "original_fusion": {
+        "0.1": 0.04600804349445148,
+        "0.25": 0.14645862813733523
+      },
+      "selected_fusion": {
+        "0.1": 0.1509830937662918,
+        "0.25": 0.7084605645341476
+      },
+      "if_only": {
+        "0.1": 0.1509830937662918,
+        "0.25": 0.7084605645341476
+      }
+    },
+    "limitations": "Exploratory, previously examined test; no demonstrated benefit over IF alone, no external-generalization improvement"
+  },
+  "live_services": {
+    "backend": "http://127.0.0.1:5001",
+    "frontend": "http://127.0.0.1:5173",
+    "mongo": "connected",
+    "ready_status": 200,
+    "default_detector": "baseline",
+    "baseline_available": true,
+    "supervised_available": true,
+    "compiled_yara_rules": 5
+  },
+  "remote_ci": "Opt-in native workflow added; not executed remotely",
+  "investigation_records": "No historical evidence or scores reanalyzed; main database index initialization only",
+  "git": "No commits or pushes during this work"
+}

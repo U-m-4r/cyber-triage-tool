@@ -1,10 +1,17 @@
 """Persisted workspace views shared by intake and the HTTP handlers."""
 import re
 import uuid
+import hashlib
+import json
+import os
+import socket
+from pathlib import Path
 from datetime import datetime, timezone
 
-from flask import request
-from werkzeug.exceptions import BadRequest
+from flask import request, has_request_context, g
+from werkzeug.exceptions import BadRequest, Conflict
+from pymongo import UpdateOne, ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 STATUSES = {"INGESTING", "ANALYZING", "REVIEW", "CLOSED"}
 EDITABLE = {"title": 200, "description": 4000, "primaryHost": 200, "examiner": 200}
@@ -74,11 +81,16 @@ def validated_case(data, creating=False):
     return result
 
 
-def activity(db, case_id, message, kind="note"):
-    event = {"id": "EV-" + uuid.uuid4().hex, "caseId": case_id, "message": message,
+def activity(db, case_id, message, kind="note", event_id=None):
+    event = {"id": event_id or "EV-" + uuid.uuid4().hex, "caseId": case_id, "message": message,
              "kind": kind, "severity": "INFO", "at": now(), "actor": "Workspace operator"}
-    db.activity.insert_one(dict(event))
-    db.cases.update_one({"id": case_id}, {"$set": {"lastActivity": {
+    query = {"id":case_id}
+    if event_id:
+        db.activity.update_one({'_id':event_id}, {'$setOnInsert':event}, upsert=True)
+        query['activity.id'] = {'$ne':event_id}
+    else:
+        db.activity.insert_one(dict(event))
+    db.cases.update_one(query, {"$set": {"lastActivity": {
         "at": event["at"], "label": message}}, "$push": {"activity": {"$each": [event], "$position": 0, "$slice": 100}}})
 
 
@@ -119,9 +131,11 @@ def finding(doc):
     return {"id": doc["artifact_id"], "title": str(title),
             "severity": doc["priority"], "riskScore": doc["risk_score"], "confidence": None,
             "source": doc.get("source_file"), "host": doc.get("Computer") or doc.get("Source IP"),
-            "observedAt": doc.get("Timestamp") or doc.get("observed_at") or doc["ingested_at"],
+            "observedAt": doc.get("TimeCreated") or doc.get("Timestamp") or doc.get("observed_at") or doc.get("ingested_at"),
+            "observedAtSource": "event" if doc.get("TimeCreated") or doc.get("Timestamp") or doc.get("observed_at") else "ingestion",
             "technique": None, "rationale": rationale,
-            "artifactType": doc["artifact_type"], "reviewed": False}
+            "artifactType": doc["artifact_type"], "reviewed": bool(doc.get("reviewed", False)),
+            "reviewedAt": doc.get("reviewed_at")}
 
 
 def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None):
@@ -130,16 +144,63 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
     The history starts as processing and becomes complete only after every write.
     An interrupted multi-document write remains visible for reconciliation.
     """
-    intake_id = "IN-" + uuid.uuid4().hex
+    # A retry has stable identities. A supplied request key permits a deliberate
+    # separate intake; without one, identical evidence/configuration is reused.
+    identity = {'case':case_id, 'sha256':custody['sha256'], 'kind':kind,
+                'policy':hashlib.sha256((Path(__file__).parents[1]/'ml/risk_scorer.py').read_bytes()).hexdigest(),
+                'models':[(key, value.get('identifier')) for key, value in
+                    (metadata or {}).get('screening_result', {}).get('screening', {}).items()],
+                'model':(metadata or {}).get('inference_metadata', {}).get('model_id')}
+    identity['decisions'] = sorted({json.dumps([r.get('detector'),r.get('model_id'),r.get('decision_threshold'),
+        (r.get('pe_ml') or {}).get('model_id'), (r.get('pe_ml') or {}).get('threshold')], default=str) for r in scored})
+    fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    key = request.headers.get('Idempotency-Key') if has_request_context() else None
+    if key and not re.fullmatch(r'[A-Za-z0-9_-]{8,128}', key):
+        raise BadRequest('Idempotency-Key must be 8–128 letters, digits, underscores or hyphens.')
+    intake_id = 'IN-' + hashlib.sha256(f'{case_id}:{key or fingerprint}'.encode()).hexdigest()
     stamp = now()
-    history = {"id": intake_id, "case_id": case_id, "kind": kind, "created_at": stamp,
+    history = {"_id":intake_id, "id": intake_id, "case_id": case_id, "kind": kind, "created_at": stamp,
                "evidence": custody, "record_count": len(scored), "status": "processing",
+               'request_fingerprint':fingerprint, 'recoverable':True,
+               'worker_pid':os.getpid(), 'worker_host':socket.gethostname(),
                **(metadata or {})}
-    db.ingestions.insert_one(dict(history))
     try:
+        db.ingestions.insert_one(dict(history))
+    except DuplicateKeyError:
+        prior = db.ingestions.find_one({'_id':intake_id})
+        if not prior or prior.get('request_fingerprint') != fingerprint or prior.get('record_count') != len(scored):
+            raise Conflict('Request key belongs to different evidence or analysis; use a new key.') from None
+        if prior['status'] == 'complete':
+            if case_id:
+                db.intake_locks.delete_one({'_id':case_id, 'intake_id':intake_id})
+            if has_request_context():
+                g.intake_reused = True
+                if prior.get('evidence', {}).get('archive'):
+                    custody['archive'] = prior['evidence']['archive']
+            return intake_id, prior['stored']
+        if prior['status'] != 'failed' or not db.ingestions.find_one_and_update(
+                {'_id':intake_id, 'status':'failed'}, {'$set':{'status':'processing','retried_at':stamp,
+                    'worker_pid':os.getpid(), 'worker_host':socket.gethostname()}},
+                return_document=ReturnDocument.AFTER):
+            raise Conflict('This intake is already processing. Check intake history before retrying.') from None
+    attempt = uuid.uuid4().hex
+    locked = False
+    try:
+        if case_id:
+            try:
+                db.intake_locks.insert_one({'_id':case_id, 'intake_id':intake_id,
+                    'attempt':attempt, 'worker_pid':os.getpid(), 'worker_host':socket.gethostname()})
+                locked = True
+            except DuplicateKeyError:
+                raise Conflict('Another intake is publishing to this case. Retry after it completes.') from None
+        if has_request_context() and getattr(g, 'uploaded_path', None):
+            from backend.archive import put
+            with open(g.uploaded_path, 'rb') as original:
+                custody['archive'] = put(original, 'evidence', expected=custody['sha256'])
         docs = []
-        for row in scored:
-            docs.append({**row, "artifact_id": "ART-" + uuid.uuid4().hex,
+        for index, row in enumerate(scored):
+            artifact_id = 'ART-' + hashlib.sha256(f'{intake_id}:{index}'.encode()).hexdigest()
+            docs.append({**row, '_id':artifact_id, "artifact_id": artifact_id,
                          'evidence_sha256':custody['sha256'],
                          'scanner_coverage':{key:value['status'] for key,value in
                              (metadata or {}).get('screening_result', {}).get('screening', {}).items()},
@@ -147,12 +208,15 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
                          "case_id": case_id, "intake_id": intake_id, "source_kind": kind,
                          "source_file": custody["original_filename"], "ingested_at": stamp})
         if docs:
-            db.artifacts.insert_many([dict(d) for d in docs])
+            for start in range(0, len(docs), 1000):
+                db.artifacts.bulk_write([UpdateOne({'_id':d['_id']}, {'$setOnInsert':d}, upsert=True)
+                                         for d in docs[start:start+1000]], ordered=True)
         if case_id:
             source = {"id": intake_id, "label": custody["original_filename"], "kind": kind,
                       "size": f"{custody['size_bytes']} bytes", "acquiredAt": custody["ingested_at"],
                       "sha256": custody["sha256"], "integrity": "SHA-256 recorded",
-                      "state": "PARSED", "detail": f"{len(scored)} records; original file is not retained"}
+                      "state": "PARSED", "detail": f"{len(scored)} records; original " + ('retained with SHA-256 verification' if custody.get('archive') else 'not retained'),
+                      'archive':custody.get('archive')}
             if (metadata or {}).get('inference_metadata'):
                 source['network_analysis'] = {'model':metadata['inference_metadata'],
                                               'summary':metadata.get('network_summary', {})}
@@ -166,8 +230,9 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
             if (metadata or {}).get('screening_result'):
                 source['screening_result'] = metadata['screening_result']
                 source['state'] = metadata['screening_result']['overall_scan_status']
-            db.cases.update_one({"id": case_id}, {"$push": {
-                "custody": custody, "evidence.sources": source, "iocs": {"$each": iocs or []}},
+            db.cases.update_one({"id": case_id, 'evidence.sources.id':{'$ne':intake_id}}, {"$push": {
+                "custody": {**custody,'intake_id':intake_id}, "evidence.sources": source,
+                "iocs": {"$each": [dict(hit, intake_id=intake_id) for hit in iocs or []]}},
                 "$inc": {"counts.evidence": 1, "counts.artifacts": len(docs), "counts.iocs": len(iocs or [])}})
             # Summaries reflect the actual stored population, not just a response's top 100.
             bands = list(db.artifacts.aggregate([
@@ -190,12 +255,30 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
                 "findings": [finding(d) for d in top if d.get('risk_score', 0) > 0], "threatScore": maximum, "severity": severity,
                 "scoredAt": stamp, "counts.criticalFindings": sum(b["count"] for b in bands if b["_id"] == "CRITICAL"),
                 "artifactPriorities": [{"severity": b["_id"], "count": b["count"]} for b in bands]}})
-            activity(db, case_id, f"Ingested {custody['original_filename']}: {len(docs)} records ({kind}).", "ingest")
-        db.ingestions.update_one({"id": intake_id}, {"$set": {"status": "complete", "stored": len(docs)}})
+            # A retry can resume after any individual write; recompute rather than
+            # incrementing totals again. Review state lives on canonical artifacts.
+            from backend.reanalysis import refresh_case_summary
+            refresh_case_summary(db, case_id)
+            activity(db, case_id, f"Ingested {custody['original_filename']}: {len(docs)} records ({kind}).", "ingest", event_id='EV-'+intake_id)
+        db.ingestions.update_one({"id": intake_id}, {"$set": {"status": "complete", "stored": len(docs), 'evidence':custody}})
         return intake_id, len(docs)
     except Exception:
-        db.ingestions.update_one({"id": intake_id}, {"$set": {"status": "failed"}})
+        db.ingestions.update_one({"id": intake_id}, {"$set": {"status": "failed", 'recovery':'Retry the same evidence/request key to resume without duplicating records.'}})
         raise
+    finally:
+        if locked:
+            db.intake_locks.delete_one({'_id':case_id, 'attempt':attempt})
+
+
+def current_findings(db, case):
+    """Hydrate cached findings from canonical records without rewriting history."""
+    ids = [f['id'] for f in case.get('findings', []) if f.get('id')]
+    if ids:
+        docs = {d['artifact_id']:d for d in db.artifacts.find(
+            {'case_id':case['id'], 'artifact_id':{'$in':ids}}, {'_id':0})}
+        case = {**case, 'findings':[finding(docs[f['id']]) if f.get('id') in docs else f
+                                  for f in case['findings']]}
+    return case
 
 
 def triage(case):

@@ -17,6 +17,7 @@ from werkzeug.exceptions import HTTPException
 from pymongo.errors import PyMongoError, DuplicateKeyError
 from backend.integration import (activity, case_query, linked_case_query, pagination,
                                  persist_intake, triage, validated_case, now,
+                                 current_findings,
                                  LIVE_CASES, DEMO_IDS)
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -142,6 +143,7 @@ def _save_uploaded_file():
         "size_bytes": os.path.getsize(filepath),
         "ingested_at": datetime.now(timezone.utc).isoformat(),
     }
+    g.uploaded_path = filepath
     return filepath, custody, None
 
 
@@ -286,6 +288,7 @@ def _selected_network_detector():
 def _network_metadata(bundle, supervised=False):
     path = current_app.config['SUPERVISED_MODEL_PATH' if supervised else 'MODEL_PATH']
     return {'detector_type': 'supervised_binary' if supervised else 'anomaly_baseline',
+            'model_artifact_sha256':bundle.get('_artifact_sha256'),
             'model_id': bundle['provenance']['model_id'],
             'model_sha256': bundle.get('_artifact_sha256') or hashlib.sha256(Path(path).read_bytes()).hexdigest(),
             'active_threshold': float(bundle['threshold_config']['threshold']) if supervised else 0.0,
@@ -293,6 +296,9 @@ def _network_metadata(bundle, supervised=False):
                 'Isolation Forest decision function; negative indicates anomaly, positive indicates normal',
             'calibrated': False, 'provenance': bundle['provenance'],
             'model_version':bundle.get('bundle_version'),
+            'deployment_scope':{'validated_source':'CICIDS2017 feature-group holdout',
+                'external_generalization':'Not established; archived CSE-CIC-IDS2018 studies show poor attack recall',
+                'purpose':'Investigation prioritization; scores do not establish compromise or safety'},
             **({'external_dataset':g.external_dataset_report} if hasattr(g,'external_dataset_report') else {})}
 
 
@@ -311,7 +317,18 @@ def _scored_network_records(clean, predictions, scores, metadata, supervised=Fal
                    model_score=float(score), decision_score=float(score),
                    model_id=metadata['model_id'], detector=metadata['detector_type'],
                    decision_threshold=metadata['active_threshold'], score_interpretation=metadata['score_interpretation'])
-    result = scorer.score_records(records,scores,network_score_kind='supervised' if supervised else 'anomaly')
+    from ml.network_rule_policy import policy_for
+    policy = policy_for(metadata)
+    network_scorer = RiskScorer(network_thresholds=policy['thresholds']) if policy else scorer
+    if policy:
+        metadata['forensic_rule_policy'] = policy
+        for row in records:
+            row['network_rule_policy'] = policy
+    result = network_scorer.score_records(records,scores,network_score_kind='supervised' if supervised else 'anomaly')
+    if policy:
+        for row in result:
+            row['risk_explanation'] = ('60/40 network anomaly/rule fusion with frozen benign-training-range heuristic thresholds. '
+                'Raw model decisions and thresholds are unchanged. No external-generalization claim.')
     g.rule_seconds = time.monotonic()-rule_started
     return result
 
@@ -544,11 +561,13 @@ def analyze():
                     db, results_df.to_dict(orient="records"), request.form.get("caseId"),
                     custody, "cse-cic-ids2018" if hasattr(g,'external_dataset_report') else "cicids2017", audit_meta,
                     iocs=supplementary_iocs)
-                db.analysis_results.insert_one({"intake_id": intake_id, "created_at": now(),
+                db.analysis_results.update_one({'_id':intake_id}, {'$setOnInsert':{"intake_id": intake_id, "created_at": now(),
                     "case_id": request.form.get("caseId"), "summary": summary,
-                    "evidence_custody": custody, **audit_meta})
+                    "evidence_custody": custody, **audit_meta}}, upsert=True)
                 response_payload.update(intake_id=intake_id, stored=stored)
                 response_payload["persisted"] = True
+            except HTTPException:
+                raise
             except Exception:
                 logger.error("Failed to persist analysis results")
                 return _api_error("Analysis persistence was not confirmed.", 503, "PERSISTENCE_FAILED")
@@ -597,6 +616,8 @@ def analyze():
         return _api_error(str(exc), 400, exc.code)
     except DatabaseUnavailable:
         return _api_error("Case database became unavailable.", 503, "DB_UNAVAILABLE")
+    except HTTPException:
+        raise
     except Exception:
         logger.error("Analysis request failed")
         return _api_error("Analysis failed. Please check input data and try again.", 500, "ANALYSIS_FAILED")
@@ -839,6 +860,8 @@ def ingest():
                 intake_id, stored = persist_intake(db, scored, case_id, custody,
                                                    kind or "auto", {'yara': yara_status,
                                                        'screening_result':unified}, iocs=iocs)
+            except HTTPException:
+                raise
             except Exception:
                 logger.error("Failed to persist ingested artifacts")
                 return _api_error("Artifact persistence was not confirmed.", 503, "PERSISTENCE_FAILED")
@@ -863,6 +886,8 @@ def ingest():
         return _api_error(str(exc), 400, exc.code)
     except DatabaseUnavailable:
         return _api_error("Case database became unavailable.", 503, "DB_UNAVAILABLE")
+    except HTTPException:
+        raise
     except Exception:
         logger.error("Ingestion failed")
         return _api_error("Ingestion failed. Check the file format and kind.", 500, "INGEST_FAILED")
@@ -874,10 +899,15 @@ def ingest():
 @api.route("/api/artifacts", methods=["GET"])
 def list_artifacts():
     """Filterable artifact retrieval. Query params: type, severity, case_id (or
-    caseId), from, to (ISO timestamps on ingested_at), limit (default 100)."""
+    caseId), from, to (ISO timestamps on ingested_at), limit, offset, and view
+    (all, if_anomaly, network_flags, rule_matches). Default order is triage risk;
+    IF view sorts recorded baseline decision scores ascending."""
     if not check_connection():
         return _api_error("Database not available", 503, "DB_UNAVAILABLE")
 
+    view = request.args.get("view", "all")
+    if view not in {"all", "if_anomaly", "network_flags", "rule_matches"}:
+        return _api_error("Invalid artifact view", 400, "INVALID_ARTIFACT_VIEW")
     case_id = request.args.get("case_id") or request.args.get("caseId")
     query = linked_case_query("case_id", case_id)
     artifact_type = request.args.get("type")
@@ -894,6 +924,20 @@ def list_artifacts():
     if time_filter:
         query["ingested_at"] = time_filter
 
+    # Select the full persisted population before counting and pagination.
+    # IF raw decision scores run in the opposite direction from triage risk.
+    ordering = [("risk_score", -1), ("artifact_id", 1)]
+    if view in {"if_anomaly", "network_flags"}:
+        query.setdefault("$and", []).append({"artifact_type": "network"})
+    if view == "if_anomaly":
+        query["detector"] = "anomaly_baseline"
+        query["decision_score"] = {"$type": "number"}
+        ordering = [("decision_score", 1), ("artifact_id", 1)]
+    elif view == "network_flags":
+        query["binary_prediction"] = "ATTACK"
+    elif view == "rule_matches":
+        query["matched_rules"] = {"$type": "string", "$nin": ["", "None"]}
+
     limit, offset = pagination()
     search = request.args.get("q", "").strip()[:200]
     if search:
@@ -904,15 +948,47 @@ def list_artifacts():
     total = db.artifacts.count_documents(query)
     artifacts = list(
         db.artifacts.find(query, {"_id": 0})
-        .sort([("risk_score", -1), ("artifact_id", 1)])
+        .sort(ordering)
         .skip(offset).limit(limit)
     )
-    return jsonify({"total": total, "returned": len(artifacts), "artifacts": artifacts})
+    return jsonify({"total": total, "returned": len(artifacts), "artifacts": artifacts,
+                    "view": view})
 
 
 # ---------------------------------------------------------------------------
 # Case endpoints (NEW — MongoDB-backed)
 # ---------------------------------------------------------------------------
+
+
+@api.route('/api/cases/<case_id>/artifacts/<artifact_id>/review', methods=['PUT'])
+def review_artifact(case_id, artifact_id):
+    if not check_connection():
+        return _api_error('Database not available', 503, 'DB_UNAVAILABLE')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) - {'reviewed','note'} or type(data.get('reviewed')) is not bool:
+        return _api_error('Provide reviewed as a boolean and an optional note.', 400, 'INVALID_REVIEW')
+    if not isinstance(data.get('note', ''), str) or len(data.get('note', '')) > 2000:
+        return _api_error('Review note must be text of at most 2000 characters.', 400, 'INVALID_REVIEW')
+    db = get_db()
+    if not db.cases.find_one({**LIVE_CASES, 'id':case_id}, {'_id':1}):
+        return _api_error('Case not found', 404, 'CASE_NOT_FOUND')
+    query = {'case_id':case_id, 'artifact_id':artifact_id}
+    doc = db.artifacts.find_one(query)
+    if not doc:
+        return _api_error('Artifact not found in this case', 404, 'ARTIFACT_NOT_FOUND')
+    reviewed = data['reviewed']
+    if bool(doc.get('reviewed', False)) != reviewed:
+        from pymongo import ReturnDocument
+        transition = {'id':'REVIEW-'+uuid.uuid4().hex, 'at':now(), 'reviewed':reviewed,
+                      'note':data.get('note', '').strip(), 'actor':'Authenticated workspace operator' if current_app.config['API_TOKEN'] else 'Development workspace operator'}
+        updated = db.artifacts.find_one_and_update({**query, 'reviewed':{'$ne':reviewed}},
+            {'$set':{'reviewed':reviewed, 'reviewed_at':transition['at'] if reviewed else None},
+             '$push':{'review_history':transition}}, return_document=ReturnDocument.AFTER)
+        doc = updated or db.artifacts.find_one(query)
+    from backend.integration import finding
+    view = finding(doc)
+    db.cases.update_one({'id':case_id, 'findings.id':artifact_id}, {'$set':{'findings.$':view}})
+    return jsonify({'finding':view, 'review_history':doc.get('review_history', [])})
 
 @api.route("/api/cases", methods=["GET"])
 def list_cases():
@@ -943,7 +1019,14 @@ def get_case(case_id):
     if not case or _is_demo_case(case):
         return _api_error(f"Case {case_id} not found", 404, "CASE_NOT_FOUND")
 
-    return jsonify(_case_response(case))
+    case = current_findings(db, case)
+    pending = list(db.ingestions.find({'case_id':case_id, 'recoverable':True,
+        'status':{'$in':['processing','failed']}}, {'_id':0,'id':1,'status':1,'recovery':1}))
+    result = _case_response(case)
+    result['pendingIntakes'] = pending
+    if pending:
+        result['ingestionStatus'] = 'INCOMPLETE / RECOVERY REQUIRED'
+    return jsonify(result)
 
 
 @api.route("/api/cases", methods=["POST"])
@@ -1090,8 +1173,16 @@ def _generate_and_serve_report(case_id):
     if not case or _is_demo_case(case):
         return _api_error(f"Case {case_id} not found", 404, "CASE_NOT_FOUND")
 
-    case_record = _clean_mongo_doc(case)
+    if db.ingestions.count_documents({'case_id':case_id,'recoverable':True,
+                                      'status':{'$in':['processing','failed']}}):
+        return _api_error('An intake is incomplete. Resume/reconcile it before generating a report.', 409, 'INTAKE_INCOMPLETE')
+    case_record = _clean_mongo_doc(current_findings(db, case))
     case_record['event_report'] = event_report_context(db, case_id)
+    latest = db.cases.find_one({'id':case_id}, {'scoredAt':1})
+    if (not latest or latest.get('scoredAt') != case.get('scoredAt') or
+            db.ingestions.count_documents({'case_id':case_id,'recoverable':True,'status':{'$in':['processing','failed']}}) or
+            db.analysis_revisions.count_documents({'case_id':case_id,'status':{'$in':['processing','failed']}})):
+        return _api_error('Case analysis changed or is incomplete; finish recovery and generate a new report.', 409, 'CASE_ANALYSIS_CHANGED')
 
     try:
         pdf_bytes = generate_case_report(case_record)
@@ -1105,7 +1196,13 @@ def _generate_and_serve_report(case_id):
 
     # Record the report generation in MongoDB
     try:
+        from backend.archive import put_bytes
+        pdf_archive = put_bytes(pdf_bytes, 'pdf')
+        snapshot = put_bytes(json.dumps(case_record, sort_keys=True, default=str).encode(), 'snapshot')
+        report_id = 'REPORT-' + uuid.uuid4().hex
         db.reports.insert_one({
+            'id':report_id, 'pdf_archive':pdf_archive, 'snapshot_archive':snapshot,
+            'sha256':pdf_archive['sha256'],
             "case_id": case_id,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "size_bytes": len(pdf_bytes),
@@ -1125,6 +1222,44 @@ def _generate_and_serve_report(case_id):
         as_attachment=True,
         download_name=filename,
     )
+
+
+@api.route('/api/reports/<case_id>/<report_id>', methods=['GET'])
+def archived_report(case_id, report_id):
+    if not check_connection():
+        return _api_error('Database not available', 503, 'DB_UNAVAILABLE')
+    db = get_db()
+    if not db.cases.find_one({**LIVE_CASES, 'id':case_id}, {'_id':1}):
+        return _api_error('Case not found', 404, 'CASE_NOT_FOUND')
+    report = db.reports.find_one({'case_id':case_id, 'id':report_id})
+    if not report or not report.get('pdf_archive'):
+        return _api_error('This historical report was not archived.', 410, 'REPORT_NOT_ARCHIVED')
+    from backend.archive import verified_path
+    try:
+        path = verified_path(report['pdf_archive'])
+    except ValueError as exc:
+        return _api_error(str(exc), 409, 'ARCHIVE_INTEGRITY_FAILED')
+    return send_file(path, mimetype='application/pdf', as_attachment=True,
+                     download_name=f'{report_id}.pdf', conditional=False)
+
+
+@api.route('/api/cases/<case_id>/evidence/<intake_id>/original', methods=['GET'])
+def original_evidence(case_id, intake_id):
+    if not check_connection():
+        return _api_error('Database not available', 503, 'DB_UNAVAILABLE')
+    case = get_db().cases.find_one({**LIVE_CASES, 'id':case_id})
+    if not case:
+        return _api_error('Case not found', 404, 'CASE_NOT_FOUND')
+    source = next((s for s in case.get('evidence', {}).get('sources', []) if s['id'] == intake_id), None)
+    if not source or not source.get('archive'):
+        return _api_error('Original not retained; provide the external hash-matching evidence.', 410, 'ORIGINAL_NOT_RETAINED')
+    from backend.archive import verified_path
+    try:
+        path = verified_path(source['archive'])
+    except ValueError as exc:
+        return _api_error(str(exc), 409, 'ARCHIVE_INTEGRITY_FAILED')
+    return send_file(path, mimetype='application/octet-stream', as_attachment=True,
+                     download_name=secure_filename(source.get('label')) or 'evidence.bin', conditional=False)
 
 
 @api.route("/api/reports/<case_id>", methods=["GET"])
@@ -1180,6 +1315,19 @@ def _dispatch_forensic_parser(filepath, ext):
     return None, None
 
 
+@api.route('/api/forensics/rules', methods=['GET'])
+def configured_rule_inventory():
+    if not yara_scanner.AVAILABLE:
+        return _api_error(yara_scanner.UNAVAILABLE_REASON, 503, 'YARA_UNAVAILABLE')
+    try:
+        inventory = yara_scanner.inventory(current_app.config.get('YARA_RULES_DIR') or yara_scanner.DEFAULT_RULES_DIR)
+    except Exception:
+        return _api_error('Configured YARA rules could not compile; inspect scanner diagnostics.', 503, 'YARA_RULES_INVALID')
+    from ml.risk_scorer import RULES
+    return jsonify({'yara':inventory, 'yara_enabled':current_app.config.get('SCREENING_YARA_ENABLED',True),
+                    'forensic_heuristics':RULES, 'heuristic_source':'ml/risk_scorer.py'})
+
+
 @api.route("/api/forensics/capabilities", methods=["GET"])
 def forensics_capabilities():
     """Report which optional forensic parsers/providers are available on this host.
@@ -1188,12 +1336,10 @@ def forensics_capabilities():
     an upload fail on a missing native dependency.
     """
     import importlib.util
-    import shutil
-    pcap_available = bool(importlib.util.find_spec('scapy') or
-                          (importlib.util.find_spec('pyshark') and shutil.which('tshark')))
+    pcap_available = bool(importlib.util.find_spec('scapy'))
     return jsonify({
         "pcap": {"available": pcap_available,
-                 "reason": "" if pcap_available else "Install a supported PCAP parser (scapy, or pyshark with tshark); exported flow CSVs remain supported."},
+                 "reason": "" if pcap_available else "Install scapy for offline PCAP reading; exported flow CSVs remain supported."},
         "limits": {"max_upload_bytes": current_app.config['MAX_CONTENT_LENGTH'],
                    **current_app.config['SCREENING_LIMITS']},
         "evtx": {"available": evtx_parser.AVAILABLE, "reason": evtx_parser.UNAVAILABLE_REASON},
@@ -1230,7 +1376,7 @@ def forensics_ingest():
         parsing = None
         try:
             if evidence_type == 'disk_image':
-                disk_scan = disk_image.analyze_disk_image(filepath,
+                disk_scan = screening.scan_disk_image(filepath,
                     limits=disk_image.ScanLimits(**current_app.config.get('DISK_SCAN_LIMITS', {})),
                     rules_dir=current_app.config.get('YARA_RULES_DIR'),
                     pe_options=current_app.config.get('PE_ML_OPTIONS'),
@@ -1354,6 +1500,8 @@ def forensics_ingest():
         return jsonify(response_payload)
     except DatabaseUnavailable:
         return _api_error("Case database became unavailable.", 503, "DB_UNAVAILABLE")
+    except HTTPException:
+        raise
     except Exception:
         logger.error("Forensic ingestion failed")
         return _api_error("Forensic ingestion failed. Check the file and try again.", 500, "INGEST_FAILED")
@@ -1368,6 +1516,15 @@ def create_app(config=None):
     application.config.update(load_config(config))
     CORS(application, origins=application.config["CORS_ORIGINS"])
     application.register_blueprint(api)
+
+    @application.after_request
+    def describe_intake_reuse(response):
+        if getattr(g, 'intake_reused', False) and response.is_json and response.status_code < 300:
+            data = response.get_json()
+            data['intake_reused'] = True
+            data['intake_message'] = 'Existing complete intake reused; no new artifacts or custody entries created.'
+            response.set_data(application.json.dumps(data))
+        return response
 
     @application.before_request
     def protect_api():
@@ -1420,6 +1577,45 @@ def create_app(config=None):
             raise click.ClickException("Database unavailable; check configuration and service.") from None
         finally:
             close_db(application)
+
+    @application.cli.command('recover-intake')
+    @__import__('click').argument('intake_id')
+    def recover_intake_command(intake_id):
+        """Unlock a crashed local intake, only after its owning process has exited."""
+        import click
+        import socket
+        db = get_db()
+        doc = db.ingestions.find_one({'id':intake_id, 'recoverable':True})
+        if not doc or doc.get('worker_host') != socket.gethostname():
+            raise click.ClickException('No stalled intake owned by this host.')
+        pid = doc.get('worker_pid')
+        if type(pid) is not int or pid <= 0:
+            raise click.ClickException('Owning process identity unavailable; manual reconciliation required.')
+        if os.name == 'nt':
+            import ctypes
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.OpenProcess.restype = ctypes.c_void_p
+            handle = kernel.OpenProcess(0x1000, False, pid)
+            if handle:
+                kernel.CloseHandle(ctypes.c_void_p(handle))
+                raise click.ClickException('Owning process still exists; stop it before recovering this intake.')
+            if ctypes.get_last_error() != 87:  # invalid PID; access denied is not proof of death
+                raise click.ClickException('Cannot verify that owning process has exited.')
+        else:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                raise click.ClickException('Cannot verify owning process.') from None
+            else:
+                raise click.ClickException('Owning process still exists; stop it before recovering this intake.')
+        if doc['status'] == 'processing':
+            db.ingestions.update_one({'_id':doc['_id'], 'status':'processing', 'worker_pid':pid},
+                {'$set':{'status':'failed','recovered_at':now(),
+                     'recovery':'Retry the same evidence/request key to resume without duplicates.'}})
+        db.intake_locks.delete_one({'intake_id':intake_id, 'worker_pid':pid})
+        click.echo('Stalled intake unlocked. Retry the same file/request key; existing records retain their IDs.')
 
     return application
 

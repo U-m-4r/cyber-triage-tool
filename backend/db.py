@@ -79,6 +79,8 @@ def init_db():
     db.artifacts.create_index("priority")
     db.artifacts.create_index([("risk_score", DESCENDING)])
     db.artifacts.create_index([("ingested_at", DESCENDING)])
+    db.artifacts.create_index([('case_id', 1), ('risk_score', DESCENDING), ('artifact_id', 1)])
+    db.artifacts.create_index([('case_id', 1), ('detector', 1), ('decision_score', 1), ('artifact_id', 1)])
     db.ingestions.create_index("id", unique=True)
     db.ingestions.create_index("case_id")
     db.ingestions.create_index([("created_at", DESCENDING)])

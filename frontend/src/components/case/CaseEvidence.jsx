@@ -4,6 +4,7 @@ import Icon from '../ui/Icon.jsx'
 import { formatTimestamp } from '../../utils/format.js'
 import './CaseEvidence.css'
 import ScreeningSummary from './ScreeningSummary.jsx'
+import OriginalEvidence from './OriginalEvidence.jsx'
 
 const KIND_ICON = {
   image: 'evidence',
@@ -141,6 +142,7 @@ export default function CaseEvidence({ caseRecord }) {
                         <td colSpan={7}>
                           <div className="ev-detail">
                             <ScreeningSummary result={source.screening_result} />
+                            <OriginalEvidence caseId={caseRecord.id} source={source} />
                             <div className="ev-detail__facts">
                               <DetailFact label="Source ID" value={source.id} mono />
                               <DetailFact label="Description" value={source.detail} />

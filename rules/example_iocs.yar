@@ -12,6 +12,8 @@ rule EICAR_Test_File
         description = "EICAR anti-malware test string (harmless standard test file)"
         reference   = "https://www.eicar.org/download-anti-malware-testfile/"
         severity    = "informational"
+        demonstration = true
+        purpose = "controlled_test"
     strings:
         $eicar = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
     condition:
@@ -23,6 +25,8 @@ rule Suspicious_PowerShell_EncodedCommand
     meta:
         description = "PowerShell launched with an encoded/hidden command line"
         severity    = "medium"
+        demonstration = true
+        purpose = "starter_review_indicator"
     strings:
         $ps = "powershell" nocase
         $enc  = "-EncodedCommand" nocase
@@ -37,6 +41,8 @@ rule Executable_Dropped_In_Temp
     meta:
         description = "Path reference to an executable inside a temp directory"
         severity    = "medium"
+        demonstration = true
+        purpose = "starter_review_indicator"
     strings:
         $t1 = /\\Temp\\[^\\]+\.exe/ nocase
         $t2 = /\/tmp\/[^\/\r\n ]+\.exe/ nocase

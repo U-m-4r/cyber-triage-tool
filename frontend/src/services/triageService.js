@@ -53,6 +53,10 @@ export function listReports(caseId, options) {
   return get(`/reports/${encodeURIComponent(caseId)}`, options)
 }
 
+export function downloadArchivedReport(caseId, reportId) {
+  return request(`/reports/${encodeURIComponent(caseId)}/${encodeURIComponent(reportId)}`, {responseType:'blob'})
+}
+
 /**
  * Normalises an /api/analyze artifact into the shape the UI components use,
  * using the server-provided fields.

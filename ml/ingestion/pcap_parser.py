@@ -2,14 +2,14 @@
 PCAP / network-flow parser -> network artifacts.
 
 Strategies, in order:
-  1. Native capture via pyshark, else scapy (guarded imports; used only if installed).
-     Packets are aggregated into bidirectional flows keyed by the 5-tuple, and
-     per-flow features are computed to match the CICIDS2017 flow schema.
+  1. Offline Scapy raw capture reader (guarded import). IPv4 packets are grouped
+     by directed address pair. These summaries are not five-tuple CICFlowMeter
+     flows and must not enter the frozen network ML detector.
   2. Flow CSV exports (tshark `-T fields`, CICFlowMeter, Zeek conn.log as CSV).
      Parsed with pandas and mapped to the schema.
 
-Normalizes to ArtifactSchema.NETWORK so parsed flows score through the same
-IsolationForest + rule pipeline the /api/analyze CSV path already uses.
+Native captures receive network heuristic rules only. Compatible flow CSVs are
+validated separately before model inference; missing features are not invented.
 
 Flow feature definitions follow the CICFlowMeter methodology used to build
 CICIDS2017 (Sharafaldin et al., 2018). See FORMULAS.md#flow-features.
@@ -104,7 +104,7 @@ def _flows_from_packets(packet_iter, source):
     rows = []
     for (src, dst), f in flows.items():
         # Flow Duration in microseconds to match the CICIDS2017 unit convention.
-        duration_us = max(0.0, (f["last"] - f["first"]) * 1_000_000) if f["first"] else 0.0
+        duration_us = max(0.0, (f["last"] - f["first"]) * 1_000_000) if f["first"] is not None else 0.0
         fwd, bwd = f["fwd_lens"], f["bwd_lens"]
         all_lens = fwd + bwd
         total_pkts = len(all_lens)
@@ -140,27 +140,53 @@ class CaptureRecords(list):
 
 def _parse_native_pcap(path, max_packets=100000):
     """Native .pcap via scapy, if installed. Returns None when unavailable."""
-    scapy = optional_import("scapy.all")
+    # Offline reader only. scapy.all initializes live Windows/Npcap adapters and
+    # can block before a file is even opened; capture ingestion needs none of it.
+    scapy = optional_import("scapy.utils")
     if scapy is None:
         return None
     counts = {'packets_read':0, 'non_ipv4_skipped':0, 'truncated':False}
-    with scapy.PcapReader(path) as packets:
+    with scapy.RawPcapReader(path) as packets:
         def gen():
-            for index, pkt in enumerate(packets):
+            for index, (raw, metadata) in enumerate(packets):
                 if index >= max_packets:
                     counts['truncated'] = True
                     break
                 counts['packets_read'] += 1
-                if not pkt.haslayer('IP'):
+                linktype = getattr(metadata, 'linktype', getattr(packets, 'linktype', None))
+                offset = 0
+                if linktype == 1:  # Ethernet, including stacked 802.1Q tags
+                    if len(raw) < 14:
+                        counts['non_ipv4_skipped'] += 1
+                        continue
+                    kind = int.from_bytes(raw[12:14], 'big'); offset = 14
+                    while kind in (0x8100, 0x88a8) and offset + 4 <= len(raw):
+                        kind = int.from_bytes(raw[offset+2:offset+4], 'big'); offset += 4
+                    if kind != 0x0800:
+                        counts['non_ipv4_skipped'] += 1
+                        continue
+                elif linktype not in (12, 101, 228):  # raw IPv4
                     counts['non_ipv4_skipped'] += 1
                     continue
-                ip = pkt['IP']
-                yield float(pkt.time), ip.src, ip.dst, len(pkt), True
+                ip = raw[offset:]
+                if len(ip) < 20 or ip[0] >> 4 != 4 or (ip[0] & 15) < 5 or len(ip) < (ip[0] & 15)*4:
+                    counts['non_ipv4_skipped'] += 1
+                    continue
+                if hasattr(metadata, 'sec'):
+                    timestamp = metadata.sec + metadata.usec / (1e9 if packets.nano else 1e6)
+                elif metadata.tshigh is not None and metadata.tslow is not None:
+                    timestamp = ((metadata.tshigh << 32) | metadata.tslow) / metadata.tsresol
+                else:
+                    counts['non_ipv4_skipped'] += 1  # no invented timestamp
+                    continue
+                src = '.'.join(str(v) for v in ip[12:16])
+                dst = '.'.join(str(v) for v in ip[16:20])
+                yield timestamp, src, dst, len(raw), True
         rows = CaptureRecords(_flows_from_packets(gen(), path))
     rows.parsing = {'status':'PARTIAL' if counts['truncated'] or counts['non_ipv4_skipped'] else 'COMPLETED',
         'skipped':counts['non_ipv4_skipped'], 'enumeration_complete':not counts['truncated'],
         'skipped_count_exact':not counts['truncated'], **counts,
-        'reason':'Address-pair packet summaries, not verified CICFlowMeter flows; non-IPv4 packets excluded; remaining count unknown when truncated'}
+        'reason':'Offline Ethernet/raw IPv4 address-pair summaries, not verified CICFlowMeter flows; unsupported links, non-IPv4, malformed or untimestamped packets excluded; remaining count unknown when truncated'}
     return rows
 
 
@@ -172,7 +198,7 @@ def parse(path):
     if native is not None:
         return native
     raise ParserError(
-        "Native .pcap parsing needs the optional 'scapy' (or 'pyshark') package. "
+        "Native .pcap parsing needs the optional 'scapy' offline reader. "
         "Export flows to CSV (tshark -T fields / CICFlowMeter) and re-upload."
     )
 

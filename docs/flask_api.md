@@ -79,8 +79,19 @@ Case/dashboard routes remain `/api/cases`, `/api/cases/<id>`,
 `/api/dashboard`, and `/api/triage/<id>`. PDF generation is implemented via
 `POST /api/report` with `{"caseId": "..."}` or `GET /api/report/<id>`;
 `GET /api/reports/<id>` lists prior reports.
-Report metadata failures return 503. Historical PDF bytes are not yet retained;
-download currently generates a new report from current case data. Live triage
+Report metadata/archive failures return 503. New reports retain PDF bytes and a
+case snapshot; `GET /api/reports/<caseId>/<reportId>` verifies SHA-256 and returns
+the archived original without regenerating it. Legacy metadata-only entries
+have no original PDF. Incomplete new intakes block generation with 409.
+`GET /api/cases/<caseId>/evidence/<intakeId>/original` downloads a verified
+preserved original; missing historical originals return 410.
+`PUT /api/cases/<caseId>/artifacts/<artifactId>/review` accepts
+`{"reviewed":true,"note":"optional examiner note"}`; scores are immutable through
+this route and transitions are saved atomically on the artifact.
+`GET /api/forensics/rules` inventories actual compiled rules and separately lists
+forensic heuristics. Artifact views: `all`, `if_anomaly`, `network_flags`,
+`rule_matches`, selected by `GET /api/artifacts?view=...` before pagination.
+Live triage
 summary derivation remains incomplete; authored summaries are restricted to the
 explicit demo database. Case responses mark known demo records with `dataMode`.
 

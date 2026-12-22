@@ -13,6 +13,9 @@ from pathlib import Path
 import time
 import subprocess
 import sys
+import tempfile
+import os
+import signal
 
 from forensics import yara_scanner
 from ml.risk_scorer import RULES
@@ -21,6 +24,42 @@ VERSION = 'unified-screening-v1'
 STATES = {'COMPLETED', 'PARTIAL', 'NOT_APPLICABLE', 'UNAVAILABLE',
           'SKIPPED_LIMIT', 'INVALID_INPUT', 'FAILED'}
 MODULES = ('yara', 'forensic_rules', 'network_ml', 'pe_ml')
+
+
+def scan_disk_image(path, *, limits, rules_dir=None, pe_options=None, yara_enabled=True):
+    """Hard wall-clock deadline covers native opens, traversal and content reads."""
+    from dataclasses import asdict
+    fd, output = tempfile.mkstemp(suffix='.json')
+    os.close(fd)
+    try:
+        options = dict(path=str(Path(path).resolve()), limits=asdict(limits),
+                       rules_dir=rules_dir, pe_options=pe_options, yara_enabled=yara_enabled)
+        try:
+            with subprocess.Popen([sys.executable, '-m', 'backend.disk_worker', output],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    start_new_session=os.name != 'nt', cwd=str(Path(__file__).resolve().parents[1])) as process:
+                try:
+                    process.communicate(json.dumps(options), timeout=limits.max_seconds)
+                except subprocess.TimeoutExpired:
+                    # Kill the owned worker tree, including any PE extractor child.
+                    try:
+                        if os.name == 'nt':
+                            subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                                           capture_output=True, timeout=5)
+                        else:
+                            os.killpg(process.pid, signal.SIGKILL)
+                    finally:
+                        process.kill()
+                        process.communicate(timeout=5)
+                    raise
+        except subprocess.TimeoutExpired:
+            raise TimeoutError('Disk scan deadline exceeded; worker terminated. No complete scan result was saved.') from None
+        payload = json.loads(Path(output).read_text(encoding='utf-8'))
+        if process.returncode or 'error' in payload:
+            raise ValueError(payload.get('error', 'Disk scan worker failed'))
+        return payload['result']
+    finally:
+        Path(output).unlink(missing_ok=True)
 
 
 def forensic_rule_matches(row):
@@ -192,6 +231,10 @@ def summarize(path, custody, evidence_type, rows, config, *, network=None,
         (parsing or {}).get('skipped', 0), sum(bool(forensic_rule_matches(r)) for r in rows),
         rules_id, reason=(parsing or {}).get('reason'), seconds=rule_seconds)
     modules['forensic_rules']['skipped_count_exact'] = (parsing or {}).get('skipped_count_exact', True)
+    if network and network.get('forensic_rule_policy'):
+        policy = network['forensic_rule_policy']
+        modules['forensic_rules']['identifier'] = policy['sha256']
+        modules['forensic_rules']['reason'] = policy['id'] + ': ' + policy['interpretation']
     if network:
         modules['network_ml'] = module('Network ML', parse_status, 'validated_network_flows', len(rows),
             (parsing or {}).get('skipped', 0), sum(r.get('binary_prediction') == 'ATTACK' for r in rows),

@@ -51,6 +51,8 @@ temp/
 *.tmp
 *.log
 
+# Private preserved evidence and original report archives
+storage/
 # Local editor/agent tooling
 .claude/
 

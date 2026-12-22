@@ -168,10 +168,15 @@ def test_empty_rules_are_unavailable_not_negative(client, isolated_app, tmp_path
 
 
 def test_capture_single_packet_no_fabricated_rate_and_no_ml(client, tmp_path):
-    pytest.importorskip('scapy.all', reason='Real capture parser unavailable')
-    from scapy.all import Ether, IP, UDP, Raw, wrpcap
+    pytest.importorskip('scapy.utils', reason='Offline capture reader unavailable')
+    import struct
     path = tmp_path/'small.pcap'
-    wrpcap(str(path), [Ether()/IP(src='192.0.2.1', dst='198.51.100.1')/UDP()/Raw(b'harmless')])
+    ip = bytearray(bytes.fromhex('450000240001000040110000c0000201c6336401'))
+    checksum = sum(struct.unpack('!10H', ip)); checksum = (checksum & 65535) + (checksum >> 16)
+    ip[10:12] = struct.pack('!H', (~checksum) & 65535)
+    packet = bytes(12)+b'\x08\x00'+ip+struct.pack('!HHHH',1234,5678,16,0)+b'harmless'
+    path.write_bytes(struct.pack('<IHHIIII',0xa1b2c3d4,2,4,0,0,65535,1)
+                     +struct.pack('<IIII',1,0,len(packet),len(packet))+packet)
     code, result = upload(client, path.read_bytes(), 'disguised.csv', kind='pcap')
     assert code == 200, result
     assert result['screening']['network_ml']['status'] == 'NOT_APPLICABLE'

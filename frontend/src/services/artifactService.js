@@ -32,7 +32,8 @@ export function ingestFile(file, opts = {}) {
 /**
  * Fetch scored artifacts, filtered server-side.
  * @param {{ caseId?: string, type?: string, severity?: string, from?: string,
- *   to?: string, limit?: number }} [filters]
+ *   to?: string, limit?: number, offset?: number,
+ *   view?: 'all'|'if_anomaly'|'network_flags'|'rule_matches' }} [filters]
  * @returns {Promise<{ total: number, returned: number, artifacts: object[] }>}
  */
 export async function fetchArtifacts(filters = {}) {
@@ -42,6 +43,8 @@ export async function fetchArtifacts(filters = {}) {
   if (filters.severity) params.set('severity', filters.severity)
   if (filters.from) params.set('from', filters.from)
   if (filters.to) params.set('to', filters.to)
+  if (filters.view) params.set('view', filters.view)
+  if (filters.offset != null) params.set('offset', String(filters.offset))
   params.set('limit', String(filters.limit ?? 200))
 
   const qs = params.toString()

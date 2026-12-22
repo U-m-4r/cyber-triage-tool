@@ -1,5 +1,8 @@
 # Cyber Triage Tool
 
+Current engineering status and measured scoring changes (22 November 2026):
+[project hardening and verification](docs/project-hardening.md).
+
 AI-assisted cyber triage tool for early-stage digital forensic analysis.
 
 For evidence-aware screening, supported formats, coverage states and reproducible
@@ -63,7 +66,7 @@ python -m pytest -q -m integration --run-integration
 
 | Test Module | Component Description & Verified Behaviors |
 | :--- | :--- |
-| [`tests/test_ml_core.py`](tests/test_ml_core.py) | **ML Pipeline Core**: `ForensicPreprocessor` NaN/inf drop and StandardScaler z-score normalization; `AnomalyDetector` batch min-max score mapping to [0, 100]; `RiskScorer` 60/40 ML-rule weighted fusion; CVSS v3.1 qualitative priority banding (LOW / MEDIUM / HIGH / CRITICAL). |
+| [`tests/test_ml_core.py`](tests/test_ml_core.py) | **ML Pipeline Core**: `ForensicPreprocessor` NaN/inf drop and StandardScaler z-score normalization; `AnomalyDetector` batch min-max score mapping to [0, 100]; `RiskScorer` 60/40 ML-rule weighted fusion; project-defined review priority banding (LOW / MEDIUM / HIGH / CRITICAL). |
 | [`tests/test_baseline.py`](tests/test_baseline.py) | **Approved baseline lifecycle**: benign-only training, provenance/checksum, complete bundle loading, transform-only uploads, clear model/feature errors, and fixed-reference drift without retraining. Synthetic fixtures never publish a production model. |
 | [`tests/test_dataset_download.py`](tests/test_dataset_download.py) | **Explicit Kaggle download & provenance** (all network calls mocked): CSV discovery without filename assumptions, manifest identity/version reuse, `PROVENANCE_MISMATCH` gating on `--force-download`, credential/network/service/not-found failures, ambiguous or missing CSVs, protected source-file refusal, and validation/training never downloading. |
 | [`tests/test_parsers.py`](tests/test_parsers.py) | **Forensic Artifact Parsers**: Windows EVTX logs (Event ID 4625 brute force aggregation), Windows Registry `.reg` hives & hex data, Network flow CSV column mappings, File system directory listings (CSV/JSON), and parser dispatcher auto-sniffing. |
@@ -91,9 +94,13 @@ python -m pytest -q -m integration --run-integration
 - requests — OTX / VirusTotal threat-intel lookups (API keys via `OTX_API_KEY` /
   `VT_API_KEY`; skipped when unset)
 
-**Planned, not yet wired up**
+**Available with explicit scope limits**
 
-- Live frontend consumption of `/api/forensics/ingest` for disk-image uploads
+- Evidence upload calls `/api/forensics/ingest` for native logs, hives, PE files
+  and supported disk images. Disk scanning uses a killable worker; partial and
+  unavailable checks remain separate from negative detections.
+- New successful intakes preserve hash-addressed originals. New reports archive
+  their PDF and case snapshot. Older deleted originals/PDFs cannot be recreated.
 
 ## Setup
 
@@ -287,7 +294,7 @@ preserves duplicate flows and reuses those fitted statistics.
 | Isolation Forest score (canonical) | `s(x, n) = 2^(−E(h(x)) / c(n))` — `E(h(x))` mean path length across iTrees, `c(n)` avg unsuccessful-BST-search length; `s → 1` anomalous | Liu, Ting & Zhou, "Isolation Forest", ICDM 2008 |
 | Batch score normalization | `a = −d(x)`; `score = (a − min a) / (max a − min a) · 100` (0 for a degenerate batch) | this repo — `ml/detector.py` |
 | Hybrid risk fusion | `Risk = w_ml·anomaly + w_rule·(rule_score·100)`, capped at 100; default `w_ml = 0.6`, `w_rule = 0.4` (configurable) | Kittler et al. 1998 (classifier combination); NIST SP 800-30 Rev. 1 |
-| Priority band | 0–100 risk → CRITICAL ≥ 75 / HIGH ≥ 50 / MEDIUM ≥ 25 / LOW below | CVSS v3.1 §5 qualitative severity scale |
+| Priority band | 0–100 risk → CRITICAL ≥ 75 / HIGH ≥ 50 / MEDIUM ≥ 25 / LOW below | Project review policy; not CVSS |
 | Precision / Recall / F1 | `P = TP/(TP+FP)`, `R = TP/(TP+FN)`, `F1 = 2·P·R/(P+R)` | Sokolova & Lapalme 2009 |
 | Accuracy | `(TP + TN) / (TP + TN + FP + FN)` | — |
 | ROC-AUC | area under the TPR-vs-FPR curve, computed on `−d(x)` | Fawcett 2006 |
@@ -400,15 +407,22 @@ performance measures for classification tasks" (2009).
 
 Historical committed run (full dataset, 1,829,580 rows after cleaning; unsupervised
 IsolationForest on the 11 features above): accuracy **0.746**, ROC-AUC **0.620**,
-top-25 % triage recall **0.304**. These are the honest unsupervised numbers on a
-small feature subset — not a bug and not tuned to look better.
+top-25 % triage recall **0.304**. This is a historical run, not the current frozen
+holdout. Current reproduced IF test values are accuracy **81.55%**, ROC-AUC
+**0.7568**, and IF-only Top-25% recall **70.85%** (345,892 records). The separately
+calibrated decision threshold achieved 82.24% accuracy but remains experimental.
+The model-bound benign-training-range rule policy preserves 60/40 scoring and
+restores Top-25% fusion recall from 14.65% to 70.85% on this previously inspected
+test set. It demonstrates no extra Top-K benefit over IF alone and no external
+generalization improvement. See the hardening report for gates and limitations.
 
 ## Current Limitations
 
-- Live mode is the default. Analysis/AI Triage tabs and some cross-module data
-  integration are unfinished; authored fixtures require explicit demo mode.
-- Disk-image upload has a backend endpoint (`/api/forensics/ingest`) but no
-  dedicated frontend upload UI yet.
+- Live mode is the default. Evidence, artifacts, case analysis, review actions
+  and report history use saved data. Analyst confidence is not inferred from a
+  triage score; cross-dataset generalization remains a measured limitation.
+- Disk images are uploaded from the Evidence tab. Scope is allocated/default
+  streams; deleted-file recovery and segmented EWF web upload are unsupported.
 - Native PCAP aggregation is simplified and needs validation; use compatible
   CICFlowMeter flow CSV exports for reliable baseline feature semantics.
 - Threat-intel lookups (OTX / VirusTotal) require `OTX_API_KEY` / `VT_API_KEY`;

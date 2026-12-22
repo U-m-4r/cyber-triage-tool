@@ -1,6 +1,7 @@
 import { findingRationale } from '../../utils/finding.js'
 import { useMemo } from 'react'
 import Panel from '../dashboard/Panel.jsx'
+import FindingReview from './FindingReview.jsx'
 import Icon from '../ui/Icon.jsx'
 import SeverityBadge from '../ui/SeverityBadge.jsx'
 import { formatPercent, formatTimestamp } from '../../utils/format.js'
@@ -35,7 +36,7 @@ const SEVERITY_RANK = {
  * @param {Array<object>} props.findings
  * @param {string} props.status  Used to explain an empty list honestly.
  */
-export default function PriorityFindings({ findings = [], status }) {
+export default function PriorityFindings({ findings = [], status, caseId, onChange }) {
   const ordered = useMemo(
     () =>
       [...findings].sort(
@@ -85,6 +86,7 @@ export default function PriorityFindings({ findings = [], status }) {
                 </div>
 
                 <p className="case-finding__rationale">{findingRationale(finding)}</p>
+                <FindingReview caseId={caseId} artifactId={finding.id} reviewed={finding.reviewed} onChange={onChange} />
 
                 <div className="case-finding__meta">
                   <span className="case-finding__source mono" title={finding.source}>
@@ -99,7 +101,7 @@ export default function PriorityFindings({ findings = [], status }) {
                   </span>
                   <span className="case-finding__meta-item">
                     <Icon name="clock" size={11} />
-                    {formatTimestamp(finding.observedAt)}
+                    {formatTimestamp(finding.observedAt)}{finding.observedAtSource === 'ingestion' ? ' (ingestion time; event time unavailable)' : ''}
                   </span>
                 </div>
               </div>

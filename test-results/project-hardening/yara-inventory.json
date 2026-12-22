@@ -1,0 +1,71 @@
+{
+  "directory": "rules",
+  "ruleset_id": "c6a6acb0e7e9b5cd7fa81484dc4bc2a4fe44166c39cd5495c389c9f50e3d4913",
+  "compiled_rules": 5,
+  "rules": [
+    {
+      "name": "EICAR_Test_File",
+      "source": "example_iocs.yar",
+      "meta": {
+        "description": "EICAR anti-malware test string (harmless standard test file)",
+        "reference": "https://www.eicar.org/download-anti-malware-testfile/",
+        "severity": "informational",
+        "demonstration": true,
+        "purpose": "controlled_test"
+      },
+      "tags": [],
+      "enabled": true
+    },
+    {
+      "name": "Suspicious_PowerShell_EncodedCommand",
+      "source": "example_iocs.yar",
+      "meta": {
+        "description": "PowerShell launched with an encoded/hidden command line",
+        "severity": "medium",
+        "demonstration": true,
+        "purpose": "starter_review_indicator"
+      },
+      "tags": [],
+      "enabled": true
+    },
+    {
+      "name": "Executable_Dropped_In_Temp",
+      "source": "example_iocs.yar",
+      "meta": {
+        "description": "Path reference to an executable inside a temp directory",
+        "severity": "medium",
+        "demonstration": true,
+        "purpose": "starter_review_indicator"
+      },
+      "tags": [],
+      "enabled": true
+    },
+    {
+      "name": "PowerShell_Download_And_Expression_Execution",
+      "source": "script_review.yar",
+      "meta": {
+        "description": "PowerShell content combines a download primitive and expression execution; inspect context",
+        "severity": "medium",
+        "purpose": "investigation_review",
+        "evidence_scope": "file or container bytes; no event/process attribution",
+        "demonstration": false
+      },
+      "tags": [],
+      "enabled": true
+    },
+    {
+      "name": "PHP_Direct_Request_Command_Execution",
+      "source": "script_review.yar",
+      "meta": {
+        "description": "PHP content directly passes request input to an OS command function; inspect context",
+        "severity": "medium",
+        "purpose": "investigation_review",
+        "evidence_scope": "file or container bytes; no proof of server-side execution",
+        "demonstration": false
+      },
+      "tags": [],
+      "enabled": true
+    }
+  ],
+  "limitation": "Narrow byte-pattern review indicators; zero matches do not establish safety."
+}

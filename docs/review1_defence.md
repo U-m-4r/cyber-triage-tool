@@ -1,5 +1,10 @@
 # Phase-2 Review-1 — Results Defence and Deck Review
 
+**Historical document:** these figures and module descriptions describe an older
+run. Use [current project status](project-hardening.md) for the present model,
+measured results, enabled rules and limitations. Do not present the older numbers
+below as current results.
+
 Companion to `scripts/verify_results.py`. Everything below is derived from
 `evaluation/results.json` (run of 2026-08-27, commit `00379bc`) and from the
 code in `ml/` and `evaluation/`. Regenerate the evidence with:

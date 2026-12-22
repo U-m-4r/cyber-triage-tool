@@ -50,9 +50,16 @@ class RiskScorer:
     DEFAULT_ML_WEIGHT = 0.6
     DEFAULT_RULE_WEIGHT = 0.4
 
-    def __init__(self, ml_weight=DEFAULT_ML_WEIGHT, rule_weight=DEFAULT_RULE_WEIGHT):
+    def __init__(self, ml_weight=DEFAULT_ML_WEIGHT, rule_weight=DEFAULT_RULE_WEIGHT, network_thresholds=None):
         self.ml_weight = ml_weight
         self.rule_weight = rule_weight
+        self.network_thresholds = network_thresholds or {
+            'Flow Packets/s':10000, 'Flow Duration':100000000,
+            'Flow Bytes/s':1000000, 'Packet Length Mean':10}
+        if set(self.network_thresholds) != {'Flow Packets/s','Flow Duration','Flow Bytes/s','Packet Length Mean'} or any(
+                not isinstance(v,(int,float)) or isinstance(v,bool) or not np.isfinite(v) or v < 0
+                for v in self.network_thresholds.values()):
+            raise ValueError('Invalid network heuristic thresholds')
 
     def detect_artifact_type(self, row):
         def has_value(col):
@@ -82,16 +89,16 @@ class RiskScorer:
 
         try:
             if artifact_type == 'network':
-                if row.get('Flow Packets/s', 0) > 10000:
+                if row.get('Flow Packets/s', 0) > self.network_thresholds['Flow Packets/s']:
                     rule_score += RULES['network']['high_packet_rate']['weight']
                     matched_rules.append(RULES['network']['high_packet_rate']['label'])
-                if row.get('Flow Duration', 0) > 100000000:
+                if row.get('Flow Duration', 0) > self.network_thresholds['Flow Duration']:
                     rule_score += RULES['network']['long_flow_duration']['weight']
                     matched_rules.append(RULES['network']['long_flow_duration']['label'])
-                if row.get('Flow Bytes/s', 0) > 1000000:
+                if row.get('Flow Bytes/s', 0) > self.network_thresholds['Flow Bytes/s']:
                     rule_score += RULES['network']['large_byte_transfer']['weight']
                     matched_rules.append(RULES['network']['large_byte_transfer']['label'])
-                if 'Packet Length Mean' in row and row['Packet Length Mean'] < 10:
+                if 'Packet Length Mean' in row and row['Packet Length Mean'] < self.network_thresholds['Packet Length Mean']:
                     rule_score += RULES['network']['low_packet_size']['weight']
                     matched_rules.append(RULES['network']['low_packet_size']['label'])
 

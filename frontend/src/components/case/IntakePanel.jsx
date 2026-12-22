@@ -31,6 +31,7 @@ export default function IntakePanel({ caseId, onComplete, networkOnly = false })
   const selectedModel = model.data?.models?.[detector]
   const capabilities = useApi('/forensics/capabilities', revision)
   const health = useApi('/health', revision)
+  const rules = useApi('/forensics/rules', revision)
   const nativeKind = ext === 'evtx' ? 'evtx' : ['dat', 'hiv', 'hive'].includes(ext) ? 'registry' : 'disk_image'
   const native = capabilities.data?.[nativeKind]
   const unavailable = !caseId ? 'Select an investigation first.'
@@ -60,10 +61,15 @@ export default function IntakePanel({ caseId, onComplete, networkOnly = false })
   return <section className="integration-page">
     <h3>{networkOnly ? 'Network ML inference' : 'Upload evidence'}</h3>
     <p>Upload once here to update this case’s evidence, artifacts, analysis, timeline and relationships. Reports use the latest saved results when generated.</p>
-    <p>Network CSVs use the selected frozen detector. Host evidence uses forensic rules; supported PE files also use the static malware classifier. Uploads never train a model. SHA-256 and parsed records are retained; the original uploaded file is not retained.</p>
+    <p>Network CSVs use the selected frozen detector. Host evidence uses forensic rules; supported PE files also use the static malware classifier. Uploads never train a model. New successful intakes retain the original bytes, SHA-256 and parsed records. Older evidence may require an external hash-matching original.</p>
     <p>Network models: {model.loading ? 'Checking…' : model.error || availableModels.map(([,m]) => m.name).join(' · ') || 'Unavailable'}</p>
     <p>PE malware model: {capabilities.loading ? 'Checking…' : capabilities.data?.pe_malware_ml?.available ? capabilities.data.pe_malware_ml.model_id : 'Unavailable; eligible files will retain an explicit model status'}</p>
     <button type="button" onClick={() => refresh(v => v + 1)} disabled={pending}>Refresh service status</button>
+    {rules.data?.yara && <details><summary>Configured YARA rules: {rules.data.yara.compiled_rules} compiled · {rules.data.yara_enabled ? 'Enabled' : 'Disabled'}</summary>
+      <p>{rules.data.yara.limitation}</p><p>Ruleset: <code>{rules.data.yara.ruleset_id}</code></p>
+      {rules.data.yara.rules.map(rule => <p key={`${rule.source}:${rule.name}`}>{rule.name} · {rule.meta.demonstration ? 'Demonstration / starter' : 'Investigation review indicator'} · {rule.meta.description}</p>)}
+    </details>}
+    {rules.error && <p>Rule inventory unavailable: {rules.error}. Check saved per-evidence scan coverage.</p>}
     {network && selectedModel && <details><summary>Selected detector provenance</summary><pre>{JSON.stringify(selectedModel, null, 2)}</pre></details>}
     <form onSubmit={submit} className="integration-form">
       {!networkOnly && <label>Evidence type<select value={kind} disabled={pending} onChange={e => { setKind(e.target.value); setFile(null); setResult(null) }}>
@@ -74,6 +80,7 @@ export default function IntakePanel({ caseId, onComplete, networkOnly = false })
         {availableModels.map(([id,m]) => <option key={id} value={id}>{m.name}</option>)}
       </select></label>}
       {network && selectedModel && <p>Selected: {selectedModel.name} · {selectedModel.model_id} · threshold {selectedModel.active_threshold}. Scores are not accuracy.</p>}
+      {network && <p>Network models were validated on a CICIDS2017 feature-group holdout. Generalization to other traffic is not established; archived CICIDS2018 tests had poor attack recall. Review predictions alongside evidence.</p>}
       {kind === 'cicids2018' && <p>CSE-CIC-IDS2018 adapter v1 uses the original flow measurements and frozen detector threshold. Feature compatibility is conditional because the dataset's exact extractor build is unavailable. Invalid required measurements are reported and excluded.</p>}
       {capabilities.data?.limits && <p>HTTP upload maximum: {bytesLabel(capabilities.data.limits.max_upload_bytes)}.
         {kind === 'native' && <> Native EVTX / registry parser maximum: {bytesLabel(capabilities.data.limits.max_parse_bytes)}; up to {capabilities.data.limits.max_records} records and {capabilities.data.limits.max_parser_seconds} seconds. Incomplete parsing is reported as partial. Export a smaller time range to a new file if needed; preserve the original evidence.</>}</p>}
@@ -83,6 +90,7 @@ export default function IntakePanel({ caseId, onComplete, networkOnly = false })
       {unavailable && <p role="status">{unavailable}</p>}{error && <p role="alert">{error}</p>}
     </form>
     {result && <div role="status"><p>Stored {result.stored} records. Evidence SHA-256: <code>{result.evidence.sha256}</code></p>
+      {result.intake_reused && <p>{result.intake_message}</p>}
       <ScreeningSummary result={result} />
       {result.inference_metadata && <p>Analyzed by {result.inference_metadata.model_id} · threshold {result.inference_metadata.active_threshold} · {result.summary.total_records} flows · {result.summary.classified_attacks} attack/anomaly decisions · {result.summary.classified_benign} benign/normal decisions</p>}
       {result.inference_metadata?.external_dataset && <p>External compatibility: {result.inference_metadata.external_dataset.compatibility.status} · {result.inference_metadata.external_dataset.input_rows} source rows · {result.inference_metadata.external_dataset.excluded_rows} excluded</p>}
