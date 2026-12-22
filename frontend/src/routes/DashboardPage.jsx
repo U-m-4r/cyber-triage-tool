@@ -7,6 +7,7 @@ import AiTriagePanel from '../components/dashboard/AiTriagePanel.jsx'
 import ActivityFeed from '../components/dashboard/ActivityFeed.jsx'
 import Icon from '../components/ui/Icon.jsx'
 import useApi from '../hooks/useApi.js'
+import { isDashboardResponse } from '../utils/dashboardResponse.js'
 import { formatTimestamp } from '../utils/format.js'
 import '../styles/page.css'
 import './DashboardPage.css'
@@ -15,16 +16,17 @@ export default function DashboardPage() {
   const [revision, refresh] = useState(0)
   const [selectedCaseId, setSelectedCaseId] = useState(null)
   const { data, loading, error } = useApi('/dashboard', revision)
+  const dashboardError = error || (!loading && !isDashboardResponse(data) ? 'The backend returned an invalid dashboard response' : null)
+  if (dashboardError) {
+    return <div className="page" role="alert"><h1>Investigation overview unavailable</h1><p>{dashboardError}. Check MongoDB and Flask, then retry.</p><button onClick={() => window.location.reload()}>Retry</button></div>
+  }
+
   const metrics = data?.metrics || []
   const investigations = data?.investigations || []
   const activity = data?.recentActivity || []
   const selected = investigations.find(c => c.id === selectedCaseId) || investigations[0] || null
   const triage = data?.triageSummaries?.[selected?.id] || null
   const ready = !loading
-
-  if (error) {
-    return <div className="page" role="alert"><h1>Investigation overview unavailable</h1><p>{error}. Check MongoDB and Flask, then retry.</p><button onClick={() => window.location.reload()}>Retry</button></div>
-  }
 
   if (!ready) {
     return (

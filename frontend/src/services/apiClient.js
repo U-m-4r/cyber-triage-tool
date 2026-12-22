@@ -24,17 +24,9 @@ export class ApiError extends Error {
   }
 }
 
-async function parseBody(response) {
-  const contentType = response.headers.get('content-type') ?? ''
-  if (contentType.includes('application/json')) {
-    return response.json()
-  }
-  return response.text()
-}
-
 /**
  * @param {string} path  Endpoint path relative to the API base, e.g. `/health`.
- * @param {RequestInit & { signal?: AbortSignal }} [options]
+ * @param {RequestInit & { responseType?: 'blob' }} [options] Successful responses default to JSON objects.
  */
 export async function request(path, options = {}) {
   let response
@@ -54,9 +46,22 @@ export async function request(path, options = {}) {
 
   if (response.ok && responseType === 'blob') return response.blob()
   if (response.status === 401) signOut()
+
+  const contentType = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
+  const isJson = contentType === 'application/json' ||
+    (contentType.startsWith('application/') && contentType.endsWith('+json'))
+  const invalidResponse = { status: response.status, code: 'INVALID_RESPONSE' }
+  if (response.ok && !isJson) {
+    const received = contentType || 'a response without a Content-Type header'
+    throw new ApiError(`Expected a JSON object from the backend but received ${received}.`, invalidResponse)
+  }
+
   let body
-  try { body = await parseBody(response) } catch {
-    throw new ApiError('The backend returned an invalid response.', { status: response.status, code: 'INVALID_RESPONSE' })
+  try {
+    body = isJson ? await response.json() : await response.text()
+  } catch (cause) {
+    if (cause.name === 'AbortError') throw cause
+    throw new ApiError('The backend returned malformed JSON.', invalidResponse)
   }
 
   if (!response.ok) {
@@ -74,6 +79,9 @@ export async function request(path, options = {}) {
     })
   }
 
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new ApiError('Expected a JSON object from the backend.', invalidResponse)
+  }
   return body
 }
 

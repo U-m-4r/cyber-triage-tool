@@ -3,6 +3,7 @@ import re
 import uuid
 import hashlib
 import json
+import logging
 import os
 import socket
 from pathlib import Path
@@ -12,11 +13,13 @@ from flask import request, has_request_context, g
 from werkzeug.exceptions import BadRequest, Conflict
 from pymongo import UpdateOne, ReturnDocument
 from pymongo.errors import DuplicateKeyError
+from ml.risk_scorer import RiskScorer
 
 STATUSES = {"INGESTING", "ANALYZING", "REVIEW", "CLOSED"}
 EDITABLE = {"title": 200, "description": 4000, "primaryHost": 200, "examiner": 200}
 DEMO_IDS = ["CASE-2026-0147", "CASE-2026-0143", "CASE-2026-0139", "CASE-2026-0136"]
 LIVE_CASES = {"isDemo": {"$ne": True}, "id": {"$nin": DEMO_IDS}}
+logger = logging.getLogger(__name__)
 
 
 def now():
@@ -138,6 +141,45 @@ def finding(doc):
             "reviewedAt": doc.get("reviewed_at")}
 
 
+def refresh_case_summary(db, case_id):
+    """Rebuild the case summary from saved artifacts and evidence sources."""
+    case_query = {"id": case_id}
+    artifact_query = {"case_id": case_id}
+    case = db.cases.find_one(case_query)
+    sources = case.get("evidence", {}).get("sources", [])
+    bands = list(db.artifacts.aggregate([
+        {"$match": artifact_query},
+        {"$group": {"_id": "$priority", "count": {"$sum": 1}, "max": {"$max": "$risk_score"}}},
+    ]))
+    top = (
+        db.artifacts.find({**artifact_query, "risk_score": {"$gt": 0}}, {"_id": 0})
+        .sort("risk_score", -1)
+        .limit(100)
+    )
+
+    # Zero is a measured score. An empty case starts with no score and INFO severity.
+    scores = [band["max"] for band in bands if band["max"] is not None]
+    for source in sources:
+        screening = source.get("screening_result") or {}
+        scores.extend(item["risk_score"] for item in screening.get("findings", [])
+                      if (item.get("risk_score") or 0) > 0)
+        if any(hit.get("input_scope") == "uploaded_container_bytes" for hit in screening.get("iocs", [])):
+            scores.append(25)
+    maximum = max(scores, default=None)
+
+    db.cases.update_one(case_query, {"$set": {
+        "threatScore": maximum,
+        "severity": "INFO" if maximum is None else RiskScorer().assign_priority(maximum),
+        "findings": [finding(doc) for doc in top],
+        "counts.evidence": len(sources),
+        "counts.artifacts": sum(band["count"] for band in bands),
+        "counts.iocs": len(case.get("iocs", [])),
+        "counts.criticalFindings": sum(band["count"] for band in bands if band["_id"] == "CRITICAL"),
+        "artifactPriorities": [{"severity": band["_id"], "count": band["count"]} for band in bands],
+        "scoredAt": now(),
+    }})
+
+
 def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None):
     """All intake paths save the same provenance and reloadable artifact schema.
 
@@ -159,9 +201,11 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
         raise BadRequest('Idempotency-Key must be 8–128 letters, digits, underscores or hyphens.')
     intake_id = 'IN-' + hashlib.sha256(f'{case_id}:{key or fingerprint}'.encode()).hexdigest()
     stamp = now()
+    pending_recovery = 'Storage is unconfirmed. If processing was interrupted, check intake history before retrying.'
     history = {"_id":intake_id, "id": intake_id, "case_id": case_id, "kind": kind, "created_at": stamp,
                "evidence": custody, "record_count": len(scored), "status": "processing",
                'request_fingerprint':fingerprint, 'recoverable':True,
+               'recovery':pending_recovery,
                'worker_pid':os.getpid(), 'worker_host':socket.gethostname(),
                **(metadata or {})}
     try:
@@ -180,11 +224,12 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
             return intake_id, prior['stored']
         if prior['status'] != 'failed' or not db.ingestions.find_one_and_update(
                 {'_id':intake_id, 'status':'failed'}, {'$set':{'status':'processing','retried_at':stamp,
-                    'worker_pid':os.getpid(), 'worker_host':socket.gethostname()}},
+                    'worker_pid':os.getpid(), 'worker_host':socket.gethostname(), 'recovery':pending_recovery}},
                 return_document=ReturnDocument.AFTER):
             raise Conflict('This intake is already processing. Check intake history before retrying.') from None
     attempt = uuid.uuid4().hex
     locked = False
+    summary_pending = False
     try:
         if case_id:
             try:
@@ -207,6 +252,8 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
                          "model_id": row.get('model_id') or (metadata or {}).get('inference_metadata', {}).get('model_id') or (metadata or {}).get('baseline', {}).get('provenance', {}).get('model_id'),
                          "case_id": case_id, "intake_id": intake_id, "source_kind": kind,
                          "source_file": custody["original_filename"], "ingested_at": stamp})
+        # A write can fail after persisting part of a batch.
+        summary_pending = locked
         if docs:
             for start in range(0, len(docs), 1000):
                 db.artifacts.bulk_write([UpdateOne({'_id':d['_id']}, {'$setOnInsert':d}, upsert=True)
@@ -232,42 +279,38 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
                 source['state'] = metadata['screening_result']['overall_scan_status']
             db.cases.update_one({"id": case_id, 'evidence.sources.id':{'$ne':intake_id}}, {"$push": {
                 "custody": {**custody,'intake_id':intake_id}, "evidence.sources": source,
-                "iocs": {"$each": [dict(hit, intake_id=intake_id) for hit in iocs or []]}},
-                "$inc": {"counts.evidence": 1, "counts.artifacts": len(docs), "counts.iocs": len(iocs or [])}})
-            # Summaries reflect the actual stored population, not just a response's top 100.
-            bands = list(db.artifacts.aggregate([
-                {"$match": {"case_id": case_id}},
-                {"$group": {"_id": "$priority", "count": {"$sum": 1}, "max": {"$max": "$risk_score"}}}]))
-            top = list(db.artifacts.find({"case_id": case_id}, {"_id": 0}).sort("risk_score", -1).limit(100))
-            maximum = max((band["max"] for band in bands), default=None)
-            severity = next((row["priority"] for row in top), "INFO")
-            # Container signatures can raise review risk without attributing a
-            # raw byte match to any parsed event/flow/value.
-            saved_sources = db.cases.find_one({'id':case_id}).get('evidence', {}).get('sources', [])
-            for saved in saved_sources:
-                screening = saved.get('screening_result', {})
-                if any(hit.get('input_scope') == 'uploaded_container_bytes' for hit in screening.get('iocs', [])) and (maximum or 0) < 25:
-                    maximum, severity = 25, 'MEDIUM'
-                for indicator in saved.get('screening_result', {}).get('findings', []):
-                    if indicator.get('risk_score', 0) > (maximum or 0):
-                        maximum, severity = indicator['risk_score'], indicator['priority']
-            db.cases.update_one({"id": case_id}, {"$set": {
-                "findings": [finding(d) for d in top if d.get('risk_score', 0) > 0], "threatScore": maximum, "severity": severity,
-                "scoredAt": stamp, "counts.criticalFindings": sum(b["count"] for b in bands if b["_id"] == "CRITICAL"),
-                "artifactPriorities": [{"severity": b["_id"], "count": b["count"]} for b in bands]}})
-            # A retry can resume after any individual write; recompute rather than
-            # incrementing totals again. Review state lives on canonical artifacts.
-            from backend.reanalysis import refresh_case_summary
+                "iocs": {"$each": [dict(hit, intake_id=intake_id) for hit in iocs or []]}}})
             refresh_case_summary(db, case_id)
+            summary_pending = False
             activity(db, case_id, f"Ingested {custody['original_filename']}: {len(docs)} records ({kind}).", "ingest", event_id='EV-'+intake_id)
-        db.ingestions.update_one({"id": intake_id}, {"$set": {"status": "complete", "stored": len(docs), 'evidence':custody}})
+        db.ingestions.update_one({"id": intake_id}, {
+            "$set": {"status": "complete", "stored": len(docs), "evidence": custody},
+            "$unset": {"recovery": "", "failed_at": ""},
+        })
         return intake_id, len(docs)
     except Exception:
-        db.ingestions.update_one({"id": intake_id}, {"$set": {"status": "failed", 'recovery':'Retry the same evidence/request key to resume without duplicating records.'}})
+        recovery = 'Retry the same file with the same analysis settings and request key, if supplied, to resume without duplicates.'
+        if summary_pending:
+            try:
+                refresh_case_summary(db, case_id)
+            except Exception:
+                recovery = 'Case totals could not be reconciled. ' + recovery
+                logger.warning('Could not reconcile case summary for intake %s', intake_id)
+        try:
+            # A completion write may have succeeded even if its acknowledgement was lost.
+            db.ingestions.update_one({'_id': intake_id, 'status': 'processing'}, {'$set': {
+                'status': 'failed', 'failed_at': now(), 'recovery': recovery,
+            }})
+        except Exception:
+            # The original receipt still marks storage as unconfirmed during a database outage.
+            logger.error('Could not record failure for intake %s', intake_id)
         raise
     finally:
         if locked:
-            db.intake_locks.delete_one({'_id':case_id, 'attempt':attempt})
+            try:
+                db.intake_locks.delete_one({'_id':case_id, 'attempt':attempt})
+            except Exception:
+                logger.error('Could not release publication lock for intake %s', intake_id)
 
 
 def current_findings(db, case):

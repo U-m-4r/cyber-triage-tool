@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import SeverityBadge from '../ui/SeverityBadge.jsx'
 import useApi from '../../hooks/useApi.js'
+import { artifactQuery } from '../../utils/artifactQuery.js'
 import FindingReview from './FindingReview.jsx'
 import './CaseArtifacts.css'
 
@@ -49,9 +50,7 @@ export default function CaseArtifacts({ caseRecord, onChange }) {
   const [view, setView] = useState('all')
   const [offset, setOffset] = useState(0)
   const [revision, refresh] = useState(0)
-  const params = new URLSearchParams({ type, severity, view, q: query, offset, limit: 25,
-    ...(caseRecord?.id ? { case_id: caseRecord.id } : {}) })
-  const { data, loading, error } = useApi(`/artifacts?${params}`, revision)
+  const { data, loading, error } = useApi(artifactQuery({ caseId: caseRecord?.id, type, severity, view, query, offset }), revision)
   function filter(setter, value) { setter(value); setOffset(0) }
   return <div className="case-artifacts">
     <p><strong>LIVE APPLICATION ANALYSIS</strong> · Flagged artifacts are review findings. Accuracy and recall require separate ground truth.</p>

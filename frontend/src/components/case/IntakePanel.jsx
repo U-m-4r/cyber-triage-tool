@@ -55,8 +55,17 @@ export default function IntakePanel({ caseId, onComplete, networkOnly = false })
       const data = await postFile(path, file, { data: { caseId, ...(network ? {detector} : {}), ...(kind === 'cicids2018' ? {dataset:'cse-cic-ids2018'} : {}), ...(!['native','cicids2017','cicids2018'].includes(kind) ? { kind } : {}) } })
       if (data.persisted === false || (data.stored == null && !data.persisted)) throw new Error('Processing finished but persistence was not confirmed.')
       setResult(data)
-      await onComplete?.()
-    } catch (err) { setError(err.message) } finally { setPending(false) }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      try {
+        await onComplete?.()
+      } catch (err) {
+        setError(previous => [previous, `Case refresh failed: ${err.message}`].filter(Boolean).join(' '))
+      } finally {
+        setPending(false)
+      }
+    }
   }
   return <section className="integration-page">
     <h3>{networkOnly ? 'Network ML inference' : 'Upload evidence'}</h3>

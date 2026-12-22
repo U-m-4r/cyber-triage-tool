@@ -29,7 +29,7 @@ export default function CaseWorkspacePage() {
 function CaseWorkspace() {
   const { caseId } = useParams()
   const [caseRecord, setCaseRecord] = useState(null)
-  const [state, setState] = useState('loading') // 'loading' | 'ready' | 'missing'
+  const [state, setState] = useState('loading') // 'loading' | 'ready' | 'missing' | 'error'
   const [params, setParams] = useSearchParams()
   const requestedTab = params.get('tab') === 'ai-triage' ? 'analysis' : params.get('tab') || 'overview'
   const activeTab = CASE_TABS.some(tab => tab.id === requestedTab && tab.available)
@@ -49,8 +49,14 @@ function CaseWorkspace() {
 
     fetchCase(caseId).then((record) => {
       if (cancelled) return
+      if (record !== null && (
+        typeof record !== 'object' || Array.isArray(record) || record.id !== caseId ||
+        typeof record.title !== 'string' || typeof record.status !== 'string'
+      )) {
+        throw new Error('The backend returned an invalid case record.')
+      }
       setCaseRecord(record)
-      setState(record ? 'ready' : 'missing')
+      setState(record === null ? 'missing' : 'ready')
     }).catch((err) => {
       if (!cancelled) { setError(err.message); setState('error') }
     })
@@ -114,7 +120,7 @@ function CaseWorkspace() {
       ) : activeTab === 'artifacts' ? (
         <CaseArtifacts key={`${caseId}-${revision}`} caseRecord={caseRecord} />
       ) : activeTab === 'evidence' ? (
-        <><IntakePanel key={`intake-${caseId}`} caseId={caseId} onComplete={reload} /><CaseEvidence caseRecord={caseRecord} /><IntakeHistory key={`history-${caseId}`} caseId={caseId} revision={caseRecord.lastActivity?.at} /></>
+        <><IntakePanel key={`intake-${caseId}`} caseId={caseId} onComplete={reload} /><CaseEvidence caseRecord={caseRecord} /><IntakeHistory key={`history-${caseId}`} caseId={caseId} revision={revision} /></>
       ) : activeTab === 'timeline' ? (
         <CaseTimeline key={revision} caseRecord={caseRecord} />
       ) : activeTab === 'ioc-graph' ? (

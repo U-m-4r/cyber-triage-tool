@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 
 from backend import screening
-from backend.integration import activity, finding, now
+from backend.integration import activity, now, refresh_case_summary
 from ml.risk_scorer import RiskScorer
 
 
@@ -75,24 +75,3 @@ def reanalyze_evtx(db, case_id, filepath, config):
         raise
     return {'status':'complete','revision_id':revision_id,'updated':len(docs),
             'matched_events':sum(r['matched_rules'] != 'None' for r in scored)}
-
-
-def refresh_case_summary(db, case_id):
-    """Reconcile summaries against saved artifacts, retaining container-level risk."""
-    case = db.cases.find_one({'id':case_id})
-    sources = case.get('evidence', {}).get('sources', [])
-    bands = list(db.artifacts.aggregate([{'$match':{'case_id':case_id}},
-        {'$group':{'_id':'$priority','count':{'$sum':1},'max':{'$max':'$risk_score'}}}]))
-    top = list(db.artifacts.find({'case_id':case_id,'risk_score':{'$gt':0}}, {'_id':0}).sort('risk_score',-1).limit(100))
-    maximum = max((b['max'] for b in bands), default=0)
-    for source in sources:
-        saved = source.get('screening_result') or {}
-        maximum = max([maximum] + [f.get('risk_score',0) for f in saved.get('findings',[])])
-        if any(h.get('input_scope') == 'uploaded_container_bytes' for h in saved.get('iocs',[])):
-            maximum = max(maximum,25)
-    db.cases.update_one({'id':case_id},{'$set':{'threatScore':maximum,
-        'severity':RiskScorer().assign_priority(maximum),'findings':[finding(d) for d in top],
-        'counts.evidence':len(sources),'counts.artifacts':sum(b['count'] for b in bands),
-        'counts.iocs':len(case.get('iocs',[])),
-        'counts.criticalFindings':sum(b['count'] for b in bands if b['_id']=='CRITICAL'),
-        'artifactPriorities':[{'severity':b['_id'],'count':b['count']} for b in bands], 'scoredAt':now()}})

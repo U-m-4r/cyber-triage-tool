@@ -1,20 +1,17 @@
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFrontendConfig } from '../src/services/config.js'
-import { fetchCase } from '../src/services/caseService.js'
-import { fetchArtifacts } from '../src/services/artifactService.js'
-import { fetchActiveInvestigations, fetchDashboardMetrics, fetchTriageSummary, invalidateDashboardCache } from '../src/services/dashboardService.js'
-import { request } from '../src/services/apiClient.js'
+import { fetchCase, createCase, updateCase, addNote } from '../src/services/caseService.js'
+import { get, postFile, request } from '../src/services/apiClient.js'
 import { generateReport, downloadArchivedReport } from '../src/services/triageService.js'
 import { authenticate, getSession } from '../src/services/authService.js'
-import { postFile } from '../src/services/apiClient.js'
-import { createCase, updateCase, addNote } from '../src/services/caseService.js'
+import { artifactQuery } from '../src/utils/artifactQuery.js'
+import { isDashboardResponse } from '../src/utils/dashboardResponse.js'
 
 const originalFetch = globalThis.fetch
 afterEach(() => {
   globalThis.fetch = originalFetch
   delete globalThis.sessionStorage
-  invalidateDashboardCache()
 })
 
 test('API configuration is validated and demo mode cannot enable fixtures', () => {
@@ -38,19 +35,20 @@ test('only case 404 maps to a missing case', async () => {
 
 test('database failure cannot look like an empty artifact collection', async () => {
   globalThis.fetch = async () => Response.json({ error: { code: 'DB_UNAVAILABLE', message: 'Database unavailable' } }, { status: 503 })
-  await assert.rejects(fetchArtifacts(), { status: 503 })
+  await assert.rejects(get(artifactQuery({ caseId: 'UNIT' })), { status: 503, code: 'DB_UNAVAILABLE' })
 })
 
 test('artifact detection views and pagination are requested from the server', async () => {
   globalThis.fetch = async url => {
-    const params = new URL(url, 'http://localhost').searchParams
+    const { pathname, searchParams: params } = new URL(url, 'http://localhost')
+    assert.equal(pathname, '/api/artifacts')
     assert.equal(params.get('case_id'), 'UNIT')
     assert.equal(params.get('view'), 'if_anomaly')
     assert.equal(params.get('offset'), '25')
     assert.equal(params.get('limit'), '25')
     return Response.json({ total: 31, artifacts: [{ artifact_id: 'ART-low-risk' }] })
   }
-  const result = await fetchArtifacts({ caseId: 'UNIT', view: 'if_anomaly', offset: 25, limit: 25 })
+  const result = await get(artifactQuery({ caseId: 'UNIT', view: 'if_anomaly', offset: 25 }))
   assert.equal(result.total, 31)
   assert.equal(result.artifacts[0].artifact_id, 'ART-low-risk')
 })
@@ -67,25 +65,35 @@ test('archived report download requests original bytes without generating a new 
 
 test('dashboard failures propagate and a subsequent retry can recover', async () => {
   globalThis.fetch = async () => { throw new Error('offline') }
-  await assert.rejects(fetchActiveInvestigations(), { code: 'NETWORK_ERROR' })
+  await assert.rejects(get('/dashboard'), { code: 'NETWORK_ERROR' })
   globalThis.fetch = async () => Response.json({ investigations: [{ id: 'synthetic' }], metrics: [], recentActivity: [] })
-  assert.deepEqual(await fetchActiveInvestigations(), [{ id: 'synthetic' }])
-  assert.equal(await fetchTriageSummary('CASE-2026-0147'), null)
+  const data = await get('/dashboard')
+  assert.equal(isDashboardResponse(data), true)
+  assert.deepEqual(data.investigations, [{ id: 'synthetic' }])
+  assert.equal(data.triageSummaries?.synthetic ?? null, null)
 })
 
-test('concurrent dashboard reads share one request', async () => {
-  let count = 0
-  globalThis.fetch = async () => {
-    count++
-    return Response.json({ investigations: [], metrics: [], recentActivity: [] })
+test('the live dashboard GET returns all overview sections in one response', async () => {
+  const dashboard = {
+    investigations: [{ id: 'UNIT' }], metrics: [{ value: 1 }], recentActivity: [{ id: 'ACTIVITY-1' }],
+    triageSummaries: { UNIT: { threatScore: 25 } },
   }
-  await Promise.all([fetchActiveInvestigations(), fetchDashboardMetrics()])
-  assert.equal(count, 1)
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, '/api/dashboard')
+    assert.equal(options.method, 'GET')
+    return Response.json(dashboard)
+  }
+  assert.deepEqual(await get('/dashboard'), dashboard)
 })
 
-test('malformed dashboard response is an error', async () => {
-  globalThis.fetch = async () => Response.json({ unexpected: true })
-  await assert.rejects(fetchDashboardMetrics(), /invalid dashboard/)
+test('the dashboard response guard rejects missing or invalid overview sections', async () => {
+  const dashboard = { investigations: [], metrics: [], recentActivity: [] }
+  for (const section of Object.keys(dashboard)) {
+    for (const value of [undefined, null, {}]) {
+      globalThis.fetch = async () => Response.json({ ...dashboard, [section]: value })
+      assert.equal(isDashboardResponse(await get('/dashboard')), false)
+    }
+  }
 })
 
 test('API requests carry the session token without putting it in the URL', async () => {
@@ -169,7 +177,11 @@ test('case mutations use persisted API routes and propagate failures', async () 
 
 test('dashboard refetches after earlier request completes', async () => {
   let value = 0
-  globalThis.fetch = async () => Response.json({ investigations: [], metrics: [{ value: ++value }], recentActivity: [] })
-  assert.equal((await fetchDashboardMetrics())[0].value, 1)
-  assert.equal((await fetchDashboardMetrics())[0].value, 2)
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, '/api/dashboard')
+    assert.equal(options.cache, 'no-store')
+    return Response.json({ investigations: [], metrics: [{ value: ++value }], recentActivity: [] })
+  }
+  assert.equal((await get('/dashboard')).metrics[0].value, 1)
+  assert.equal((await get('/dashboard')).metrics[0].value, 2)
 })
