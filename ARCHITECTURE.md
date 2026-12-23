@@ -67,14 +67,23 @@ labels legacy demo cases and excludes them from live listings.
    intake receipt. Completed duplicate intakes can be reused. Failed writes
    are rolled back where possible or marked recoverable. `refresh_case_summary`
    computes saved counts and risk from MongoDB for intake and explicit EVTX
-   reanalysis.
+   reanalysis. New case writes store priority artifact IDs and per-source
+   scanner summaries with counts and peak risk. Screening finding previews
+   live in intake receipts or EVTX analysis revisions. Case detail reads
+   resolve those previews and still support older inline records. A new
+   intake removes older inline copies only when they match a retained preview.
 4. The workspace refetches on case or tab changes, relevant return-to-window
    events, and after upload succeeds or fails. Investigator workflow status is
    separate from ingestion completion and recovery warnings.
 5. The report route reads current saved findings and event summaries, checks
    that analysis is complete and consistent, then archives the PDF and case
    snapshot. Opening a historical archive verifies the saved bytes without
-   rerunning analysis or generating a replacement.
+   rerunning analysis or generating a replacement. `backend/report_generator.py`
+   caps finding details at 30 across a PDF, with limits of 10 priority findings,
+   10 matching events, and 20 screening findings, including at most 3 per
+   source. Scanner and case totals remain visible, with omitted counts in each
+   section. Evidence identities and coverage summaries remain available for every
+   source.
 
 EVTX reanalysis is an explicit operator action through
 [scripts/reanalyze_evtx.py](scripts/reanalyze_evtx.py). It checks the saved

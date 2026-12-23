@@ -230,6 +230,11 @@ def _finding_label(finding):
 def _build_findings(case, styles):
     findings = case.get("findings", [])
     elements = [Paragraph("3. Priority Findings", styles["SectionHeading"])]
+    total = case.get('report_priority_total', len(findings))
+    if total > len(findings):
+        elements.append(Paragraph(
+            f"Showing {len(findings):,} of {total:,} priority findings. "
+            f"{total - len(findings):,} omitted from this PDF.", styles['BodyText2']))
     if not findings:
         return elements + [Paragraph("No findings recorded.", styles["BodyText2"])]
     elements.append(Paragraph(
@@ -343,10 +348,12 @@ def _build_evidence(case, styles):
         for s in sources:
             coverage = s.get('screening_result')
             if coverage:
+                shown = len(coverage.get('findings', [])) + len(coverage.get('report_iocs', []))
+                total = coverage.get('report_findings_total', coverage['coverage']['findings_total'])
                 elements.append(Paragraph(escape(
                     f"Unified screening: {coverage['overall_scan_status']}; type {coverage['evidence_type']}; "
                     f"SHA-256 {coverage['evidence_sha256']}. "
-                    f"Findings: {coverage['coverage']['findings_total']}; details returned: {coverage['coverage']['findings_returned']}. "
+                    f"Showing {shown:,} of {total:,} screening findings. {total - shown:,} omitted from this PDF. "
                     "No detection does not establish safety. Risk bands are project review policy, not CVSS."), styles['BodyText2']))
                 for scan in coverage['screening'].values():
                     elements.append(Paragraph(escape(
@@ -358,7 +365,7 @@ def _build_evidence(case, styles):
                         elements.append(Paragraph('Enumeration stopped; the remaining skipped population is unknown. Counts are lower bounds.', styles['BodyText2']))
                 for warning in coverage.get('warnings', []):
                     elements.append(Paragraph(escape('Screening limitation: '+warning), styles['BodyText2']))
-                container_hits = [hit for hit in coverage.get('iocs', []) if hit.get('input_scope') == 'uploaded_container_bytes']
+                container_hits = coverage.get('report_iocs', [])
                 if container_hits:
                     elements.append(Paragraph(escape('Container-level signatures (no verified record association): '+
                         ', '.join(hit['namespace']+':'+hit['rule'] for hit in container_hits)), styles['BodyText2']))

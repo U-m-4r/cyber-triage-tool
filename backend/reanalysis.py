@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 
 from backend import screening
-from backend.integration import activity, now, refresh_case_summary
+from backend.integration import activity, now, refresh_case_summary, screening_summary
 from ml.risk_scorer import RiskScorer
 
 
@@ -51,7 +51,8 @@ def reanalyze_evtx(db, case_id, filepath, config):
     if {h.get('rule') for h in hits} != old_hits:
         raise ValueError('Container IOC results changed; review before event-rule reanalysis')
     db.analysis_revisions.insert_one({'_id':revision_id,'case_id':case_id,'evidence_sha256':digest,
-        'analysis_version':version,'status':'processing','started_at':now(), 'records':len(docs)})
+        'analysis_version':version,'status':'processing','started_at':now(), 'records':len(docs),
+        'screening_findings':coverage['findings']})
     try:
         for doc in docs:
             prior = dict(doc); prior.pop('_id', None)
@@ -64,7 +65,7 @@ def reanalyze_evtx(db, case_id, filepath, config):
                 'scanner_coverage':{k:v['status'] for k,v in coverage['screening'].items()}}})
         for source in sources:
             db.cases.update_one({'id':case_id,'evidence.sources.id':source['id']}, {'$set':{
-                'evidence.sources.$.screening_result':coverage,
+                'evidence.sources.$.screening_result':screening_summary(coverage),
                 'evidence.sources.$.analysis_revision':revision_id,
                 'evidence.sources.$.state':coverage['overall_scan_status']}})
         refresh_case_summary(db, case_id)

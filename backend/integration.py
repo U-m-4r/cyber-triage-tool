@@ -141,6 +141,14 @@ def finding(doc):
             "reviewedAt": doc.get("reviewed_at")}
 
 
+def screening_summary(screening):
+    """Keep counts, coverage and peak risk with the case; store previews on the intake or revision."""
+    summary = {key: value for key, value in screening.items() if key != 'findings'}
+    summary['max_finding_risk'] = max(
+        (item.get('risk_score') or 0 for item in screening.get('findings', [])), default=0)
+    return summary
+
+
 def refresh_case_summary(db, case_id):
     """Rebuild the case summary from saved artifacts and evidence sources."""
     case_query = {"id": case_id}
@@ -149,11 +157,12 @@ def refresh_case_summary(db, case_id):
     sources = case.get("evidence", {}).get("sources", [])
     bands = list(db.artifacts.aggregate([
         {"$match": artifact_query},
-        {"$group": {"_id": "$priority", "count": {"$sum": 1}, "max": {"$max": "$risk_score"}}},
+        {"$group": {"_id": "$priority", "count": {"$sum": 1}, "max": {"$max": "$risk_score"},
+                    "positive": {"$sum": {"$cond": [{"$gt": ["$risk_score", 0]}, 1, 0]}}}},
     ]))
     top = (
-        db.artifacts.find({**artifact_query, "risk_score": {"$gt": 0}}, {"_id": 0})
-        .sort("risk_score", -1)
+        db.artifacts.find({**artifact_query, "risk_score": {"$gt": 0}}, {"_id": 0, "artifact_id": 1})
+        .sort([("risk_score", -1), ("artifact_id", 1)])
         .limit(100)
     )
 
@@ -161,6 +170,9 @@ def refresh_case_summary(db, case_id):
     scores = [band["max"] for band in bands if band["max"] is not None]
     for source in sources:
         screening = source.get("screening_result") or {}
+        if screening.get('max_finding_risk'):
+            scores.append(screening['max_finding_risk'])
+        # Older cases stored the complete preview inline.
         scores.extend(item["risk_score"] for item in screening.get("findings", [])
                       if (item.get("risk_score") or 0) > 0)
         if any(hit.get("input_scope") == "uploaded_container_bytes" for hit in screening.get("iocs", [])):
@@ -170,11 +182,12 @@ def refresh_case_summary(db, case_id):
     db.cases.update_one(case_query, {"$set": {
         "threatScore": maximum,
         "severity": "INFO" if maximum is None else RiskScorer().assign_priority(maximum),
-        "findings": [finding(doc) for doc in top],
+        "findings": [{"id": doc["artifact_id"]} for doc in top],
         "counts.evidence": len(sources),
         "counts.artifacts": sum(band["count"] for band in bands),
         "counts.iocs": len(case.get("iocs", [])),
         "counts.criticalFindings": sum(band["count"] for band in bands if band["_id"] == "CRITICAL"),
+        "counts.priorityFindings": sum(band["positive"] for band in bands),
         "artifactPriorities": [{"severity": band["_id"], "count": band["count"]} for band in bands],
         "scoredAt": now(),
     }})
@@ -188,11 +201,13 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
     """
     # A retry has stable identities. A supplied request key permits a deliberate
     # separate intake; without one, identical evidence/configuration is reused.
+    metadata = metadata or {}
+    screening = metadata.get('screening_result')
     identity = {'case':case_id, 'sha256':custody['sha256'], 'kind':kind,
                 'policy':hashlib.sha256((Path(__file__).parents[1]/'ml/risk_scorer.py').read_bytes()).hexdigest(),
                 'models':[(key, value.get('identifier')) for key, value in
-                    (metadata or {}).get('screening_result', {}).get('screening', {}).items()],
-                'model':(metadata or {}).get('inference_metadata', {}).get('model_id')}
+                    (screening or {}).get('screening', {}).items()],
+                'model':metadata.get('inference_metadata', {}).get('model_id')}
     identity['decisions'] = sorted({json.dumps([r.get('detector'),r.get('model_id'),r.get('decision_threshold'),
         (r.get('pe_ml') or {}).get('model_id'), (r.get('pe_ml') or {}).get('threshold')], default=str) for r in scored})
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
@@ -207,7 +222,8 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
                'request_fingerprint':fingerprint, 'recoverable':True,
                'recovery':pending_recovery,
                'worker_pid':os.getpid(), 'worker_host':socket.gethostname(),
-               **(metadata or {})}
+               **metadata}
+    prior = None
     try:
         db.ingestions.insert_one(dict(history))
     except DuplicateKeyError:
@@ -238,6 +254,7 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
                 locked = True
             except DuplicateKeyError:
                 raise Conflict('Another intake is publishing to this case. Retry after it completes.') from None
+            _compact_legacy_previews(db, case_id)
         if has_request_context() and getattr(g, 'uploaded_path', None):
             from backend.archive import put
             with open(g.uploaded_path, 'rb') as original:
@@ -248,8 +265,8 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
             docs.append({**row, '_id':artifact_id, "artifact_id": artifact_id,
                          'evidence_sha256':custody['sha256'],
                          'scanner_coverage':{key:value['status'] for key,value in
-                             (metadata or {}).get('screening_result', {}).get('screening', {}).items()},
-                         "model_id": row.get('model_id') or (metadata or {}).get('inference_metadata', {}).get('model_id') or (metadata or {}).get('baseline', {}).get('provenance', {}).get('model_id'),
+                             (screening or {}).get('screening', {}).items()},
+                         "model_id": row.get('model_id') or metadata.get('inference_metadata', {}).get('model_id') or metadata.get('baseline', {}).get('provenance', {}).get('model_id'),
                          "case_id": case_id, "intake_id": intake_id, "source_kind": kind,
                          "source_file": custody["original_filename"], "ingested_at": stamp})
         # A write can fail after persisting part of a batch.
@@ -264,27 +281,30 @@ def persist_intake(db, scored, case_id, custody, kind, metadata=None, iocs=None)
                       "sha256": custody["sha256"], "integrity": "SHA-256 recorded",
                       "state": "PARSED", "detail": f"{len(scored)} records; original " + ('retained with SHA-256 verification' if custody.get('archive') else 'not retained'),
                       'archive':custody.get('archive')}
-            if (metadata or {}).get('inference_metadata'):
+            if metadata.get('inference_metadata'):
                 source['network_analysis'] = {'model':metadata['inference_metadata'],
                                               'summary':metadata.get('network_summary', {})}
-            if (metadata or {}).get('disk_scan'):
+            if metadata.get('disk_scan'):
                 scan = metadata['disk_scan']
                 source['state'] = scan['scan_status']
                 source['detail'] = (f"{scan['scan_status']}: {scan['files_scanned']} scanned; "
                                     f"{scan['files_skipped']} unscanned; {scan.get('non_file_entries_ignored', 0)} non-file entries ignored; {scan['files_with_yara_matches']} matched. "
                                     + '; '.join(scan['warnings']))
-                source['disk_scan'] = scan
-            if (metadata or {}).get('screening_result'):
-                source['screening_result'] = metadata['screening_result']
-                source['state'] = metadata['screening_result']['overall_scan_status']
+                source['disk_scan'] = {key: value for key, value in scan.items() if key != 'findings'}
+            if screening:
+                source['screening_result'] = screening_summary(screening)
+                source['state'] = screening['overall_scan_status']
             db.cases.update_one({"id": case_id, 'evidence.sources.id':{'$ne':intake_id}}, {"$push": {
                 "custody": {**custody,'intake_id':intake_id}, "evidence.sources": source,
                 "iocs": {"$each": [dict(hit, intake_id=intake_id) for hit in iocs or []]}}})
             refresh_case_summary(db, case_id)
             summary_pending = False
             activity(db, case_id, f"Ingested {custody['original_filename']}: {len(docs)} records ({kind}).", "ingest", event_id='EV-'+intake_id)
+        completed = {"status": "complete", "stored": len(docs), "evidence": custody}
+        if screening and prior:
+            completed['screening_result'] = screening
         db.ingestions.update_one({"id": intake_id}, {
-            "$set": {"status": "complete", "stored": len(docs), "evidence": custody},
+            "$set": completed,
             "$unset": {"recovery": "", "failed_at": ""},
         })
         return intake_id, len(docs)
@@ -322,6 +342,62 @@ def current_findings(db, case):
         case = {**case, 'findings':[finding(docs[f['id']]) if f.get('id') in docs else f
                                   for f in case['findings']]}
     return case
+
+
+def current_screening(db, case, *, limit=None):
+    """Read per-intake or reanalysis previews without embedding them in the case."""
+    evidence = case.get('evidence') or {}
+    sources = evidence.get('sources', [])
+    pending = [source for source in sources if 'max_finding_risk' in (source.get('screening_result') or {})]
+    if not pending:
+        return case
+
+    def previews(collection, id_field, ids, path):
+        if not ids:
+            return {}
+        details = '$' + path
+        if limit is not None:
+            details = {'$slice': [{'$ifNull': [details, []]}, limit]}
+        return {row['key']: row.get('findings', []) for row in collection.aggregate([
+            {'$match': {'case_id': case['id'], id_field: {'$in': ids}}},
+            {'$project': {'_id': 0, 'key': '$' + id_field, 'findings': details}},
+        ])}
+
+    intakes = previews(db.ingestions, 'id', [s['id'] for s in pending if not s.get('analysis_revision')],
+                       'screening_result.findings')
+    revisions = previews(db.analysis_revisions, '_id', [s['analysis_revision'] for s in pending
+                                                         if s.get('analysis_revision')], 'screening_findings')
+    hydrated = []
+    for source in sources:
+        screening = source.get('screening_result') or {}
+        if 'max_finding_risk' in screening:
+            details = revisions.get(source['analysis_revision'], []) if source.get('analysis_revision') else intakes.get(source['id'], [])
+            screening = {key: value for key, value in screening.items() if key != 'max_finding_risk'}
+            source = {**source, 'screening_result': {**screening, 'findings': details}}
+        hydrated.append(source)
+    return {**case, 'evidence': {**evidence, 'sources': hydrated}}
+
+
+def _compact_legacy_previews(db, case_id):
+    """Reclaim proven duplicate previews before appending evidence to an old case."""
+    case = db.cases.find_one({'id': case_id, 'evidence.sources.screening_result.findings': {'$exists': True}},
+                             {'evidence.sources': 1})
+    if not case:
+        return
+    sources = [(i, source) for i, source in enumerate(case['evidence']['sources'])
+               if source.get('id') and 'findings' in (source.get('screening_result') or {})]
+    summaries = [{**source, 'screening_result': screening_summary(source['screening_result'])}
+                 for _, source in sources]
+    restored = current_screening(db, {'id': case_id, 'evidence': {'sources': summaries}})['evidence']['sources']
+    query, updates = {'id': case_id}, {}
+    for (index, original), summary, hydrated in zip(sources, summaries, restored):
+        if original['screening_result']['findings'] == hydrated['screening_result']['findings']:
+            path = f'evidence.sources.{index}'
+            query[f'{path}.id'] = original['id']
+            query[f'{path}.analysis_revision'] = original.get('analysis_revision')
+            updates[f'{path}.screening_result'] = summary['screening_result']
+    if updates:
+        db.cases.update_one(query, {'$set': updates})
 
 
 def triage(case):

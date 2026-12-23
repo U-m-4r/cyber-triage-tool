@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request, send_file
 
-from backend.integration import LIVE_CASES, current_findings
-from backend.report_generator import event_report_context, generate_case_report
+from backend.integration import LIVE_CASES, current_findings, current_screening
+from backend.report_generator import PDF_SOURCE_FINDING_LIMIT, event_report_context, generate_case_report
 
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,12 @@ def create_reports_blueprint(*, check_connection, get_db, api_error, is_demo_cas
         if db.ingestions.count_documents({'case_id':case_id,'recoverable':True,
                                           'status':{'$in':['processing','failed']}}):
             return api_error('An intake is incomplete. Resume/reconcile it before generating a report.', 409, 'INTAKE_INCOMPLETE')
-        case_record = clean_mongo_doc(current_findings(db, case))
+        case_record = clean_mongo_doc(current_screening(db, current_findings(db, case),
+                                                       limit=PDF_SOURCE_FINDING_LIMIT))
+        counts = case_record.get('counts', {})
+        if 'priorityFindings' not in counts:
+            case_record['counts'] = {**counts, 'priorityFindings': db.artifacts.count_documents(
+                {'case_id': case_id, 'risk_score': {'$gt': 0}})}
         case_record['event_report'] = event_report_context(db, case_id)
         latest = db.cases.find_one({'id':case_id}, {'scoredAt':1})
         if (not latest or latest.get('scoredAt') != case.get('scoredAt') or

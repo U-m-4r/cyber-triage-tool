@@ -18,20 +18,43 @@ def event_report_context(db, case_id):
         {'$sort':{'count':-1, '_id.provider':1, '_id.event_id':1}}, {'$limit':61}]))
     suspicious = {**query, 'matched_rules': {'$exists':True, '$nin': [None, '', 'None']}}
     findings = list(db.artifacts.find(suspicious, {'_id':0}).sort('risk_score', -1).limit(50))
+    intakes = list(db.ingestions.find({'case_id': case_id}, {
+        '_id': 0, 'id': 1, 'status': 1, 'stored': 1, 'record_count': 1, 'screening_result.evidence_type': 1,
+    }))
+    evidence_types = {
+        intake['id']: evidence_type
+        for intake in intakes
+        if intake.get('id') and (evidence_type := (intake.get('screening_result') or {}).get('evidence_type'))
+    }
+    # Older native records can lack an intake type. Only use the filename when
+    # persisted provenance cannot distinguish native EVTX from an export.
+    missing_payload = db.artifacts.count_documents({
+        **query, 'EventData': {'$exists': False},
+        '$or': [
+            {'intake_id': {'$in': [key for key, value in evidence_types.items() if value == 'evtx']}},
+            {'intake_id': {'$nin': list(evidence_types)}, 'source_file': {'$regex': r'\.evtx$', '$options': 'i'}},
+        ],
+    })
     return {'total':total, 'groups':groups[:60], 'groups_truncated':len(groups)>60,
             'findings':findings, 'finding_count':db.artifacts.count_documents(suspicious),
-            'missing_payload':db.artifacts.count_documents({**query, 'EventData':{'$exists':False}}),
-            'intakes':list(db.ingestions.find({'case_id':case_id}, {'_id':0, 'status':1, 'stored':1, 'record_count':1}))}
+            'missing_payload': missing_payload, 'intakes': intakes,
+            'has_other_artifacts': db.artifacts.find_one(
+                {'case_id': case_id, 'artifact_type': {'$ne': 'system_log'}}, {'_id': 1}) is not None}
 
 
-def _build_event_report(case, styles):
-    """Compact, measured host-event report. Raw no-match rows are not findings."""
+def _build_event_report(case, styles, *, mixed=False):
+    """Render the event findings as a standalone report or a case section."""
     context = case['event_report']
     elements = []
     def p(value):
         return Paragraph(str(value if value is not None else 'Not recorded'), styles['BodyText2'])
     def heading(number, text):
         elements.append(Paragraph(f'{number}. {text}', styles['SectionHeading']))
+    def event_heading(number, text):
+        if mixed:
+            elements.append(Paragraph(text, styles['SubHeading']))
+        else:
+            heading(number, text)
     def table(headers, rows, widths):
         data = [[p(v) for v in headers]] + [[p(v) for v in row] for row in rows]
         t = Table(data, colWidths=widths, repeatRows=1, hAlign='LEFT')
@@ -40,29 +63,33 @@ def _build_event_report(case, styles):
             ('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#F9FAFB')]),
             ('LEFTPADDING',(0,0),(-1,-1),5), ('RIGHTPADDING',(0,0),(-1,-1),5)]))
         elements.append(t)
-    elements.append(Paragraph('CYBER TRIAGE - Event Evidence Report', styles['SectionHeading']))
-    heading(1, 'Case summary')
-    elements.append(p(f"{case.get('id')} - {case.get('title', '')}"))
-    elements.append(p(case.get('description') or 'No description supplied.'))
+    if mixed:
+        heading(7, 'Event Evidence')
+    else:
+        elements.append(Paragraph('CYBER TRIAGE - Event Evidence Report', styles['SectionHeading']))
+        heading(1, 'Case summary')
+        elements.append(p(f"{case.get('id')} - {case.get('title', '')}"))
+        elements.append(p(case.get('description') or 'No description supplied.'))
     states = [i.get('status') for i in context['intakes']]
     ingestion = 'COMPLETE' if states and all(s == 'complete' for s in states) else 'INCOMPLETE / NOT VERIFIED'
     elements.append(p(f"Evidence ingestion: {ingestion}. Investigation workflow status: {case.get('status', 'Not recorded')}. "
                       'Investigation status is examiner-managed; completed ingestion does not close the case.'))
-    heading(2, 'Evidence files and SHA-256')
-    for source in case.get('evidence', {}).get('sources', []):
-        elements.append(p(f"<b>{source.get('label')}</b> - {source.get('size')}; screening {source.get('state')}"))
-        elements.append(p('SHA-256: ' + str(source.get('sha256') or 'Not recorded')))
-    heading(3, 'Total events parsed')
+    if not mixed:
+        heading(2, 'Evidence files and SHA-256')
+        for source in case.get('evidence', {}).get('sources', []):
+            elements.append(p(f"<b>{source.get('label')}</b> - {source.get('size')}; screening {source.get('state')}"))
+            elements.append(p('SHA-256: ' + str(source.get('sha256') or 'Not recorded')))
+    event_heading(3, 'Total events parsed')
     elements.append(p(f"{context['total']} stored event records; {context['finding_count']} events with configured forensic-rule matches. "
                       'Counts describe stored records, not a guarantee that all original evidence was examined.'))
-    heading(4, 'Events grouped by Event ID and provider')
+    event_heading(4, 'Events grouped by Event ID and provider')
     rows = [(g['_id'].get('event_id'), g['_id'].get('provider'), g['count'],
              str(g.get('first') or '') + '<br/>' + str(g.get('last') or '')) for g in context['groups']]
     table(['Event ID','Provider','Count','First / last timestamp'], rows, [45,170,40,226])
     if context.get('groups_truncated'):
         elements.append(p('Only the 60 largest event/provider groups are shown; total event count includes all groups.'))
-    heading(5, 'Suspicious findings')
-    if not context['findings']:
+    event_heading(5, 'Suspicious findings')
+    if not context['finding_count']:
         elements.append(p('No configured suspicious indicators matched the examined events.'))
     for i, row in enumerate(context['findings'], 1):
         elements.append(p(f"<b>{i}. Event {row.get('EventID')} - {row.get('Provider')} - {row.get('TimeCreated')}</b>"))
@@ -74,22 +101,28 @@ def _build_event_report(case, styles):
                 elements.append(p(f'{field}: {row[field]}'))
         elements.append(p('Matched rules: ' + str(row.get('matched_rules'))))
     if context['finding_count'] > len(context['findings']):
-        elements.append(p(f"Showing {len(context['findings'])} highest-risk matching events; inspect Artifacts for the remainder."))
-    heading(6, 'Rule explanations')
+        shown = len(context['findings'])
+        total = context['finding_count']
+        elements.append(p(f"Showing {shown:,} of {total:,} matching events. {total - shown:,} omitted from this PDF. "
+                          'Inspect Artifacts for the remaining events.'))
+    event_heading(6, 'Rule explanations')
     elements.append(p('1102: audit-log-clearing indicator. 7045: service-installation review indicator. '
         '4625: a failed-logon event, not proof of brute force. High Failed Logins requires an explicit count greater than five. '
         'Sysmon 1 Akagi-parent rule requires a recorded Akagi executable parent, a numbered invocation, '
         'a child image and High/System integrity. This is a tool-use review indicator, not proof that UAC was bypassed. '
         'Sysmon 10 alone is process-access telemetry and is not automatically suspicious.'))
-    heading(7, 'Risk summary')
-    elements.append(p(f"Persisted case risk: {case.get('threatScore')}/100; priority: {case.get('severity')}. "
-        'Host event risk uses matched forensic rules only. Zero is legitimate for no-match events. '
-        'Network and PE models do not classify EVTX events. Risk is a review priority, not a probability of compromise.'))
-    heading(8, 'Scan coverage and limitations')
+    if not mixed:
+        heading(7, 'Risk summary')
+        elements.append(p(f"Persisted case risk: {case.get('threatScore')}/100; priority: {case.get('severity')}. "
+            'Host event risk uses matched forensic rules only. Zero is legitimate for no-match events. '
+            'Network and PE models do not classify EVTX events. Risk is a review priority, not a probability of compromise.'))
+        heading(8, 'Scan coverage and limitations')
     if context['missing_payload']:
-        elements.append(p(f"STALE NORMALIZATION: {context['missing_payload']} stored events lack EventData. "
+        elements.append(p(f"STALE NORMALIZATION: {context['missing_payload']} stored native EVTX records lack EventData. "
             'Process-content rules cannot be retrospectively evaluated from these records. '
             'Re-ingest the original hash-verified evidence into a new comparison case. Historical scores are unchanged.'))
+    if mixed:
+        return elements
     for source in case.get('evidence', {}).get('sources', []):
         elements.append(p(f"<b>{source.get('label')}</b>"))
         saved = source.get('screening_result') or {}

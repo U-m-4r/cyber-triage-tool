@@ -5,7 +5,7 @@ from flask import Blueprint, current_app, jsonify, request
 from pymongo.errors import DuplicateKeyError
 
 from backend.integration import (
-    DEMO_IDS, LIVE_CASES, activity, case_query, current_findings, linked_case_query,
+    DEMO_IDS, LIVE_CASES, activity, case_query, current_findings, current_screening, linked_case_query,
     now, pagination, triage, validated_case,
 )
 from backend.routes.shared import _api_error, _clean_mongo_doc, _is_demo_case
@@ -113,7 +113,6 @@ def create_cases_blueprint(*, check_connection, get_db):
             doc = updated or db.artifacts.find_one(query)
         from backend.integration import finding
         view = finding(doc)
-        db.cases.update_one({'id':case_id, 'findings.id':artifact_id}, {'$set':{'findings.$':view}})
         return jsonify({'finding':view, 'review_history':doc.get('review_history', [])})
 
 
@@ -146,7 +145,7 @@ def create_cases_blueprint(*, check_connection, get_db):
         if not case or _is_demo_case(case):
             return _api_error(f"Case {case_id} not found", 404, "CASE_NOT_FOUND")
 
-        case = current_findings(db, case)
+        case = current_screening(db, current_findings(db, case))
         pending = list(db.ingestions.find({'case_id':case_id, 'recoverable':True,
             'status':{'$in':['processing','failed']}}, {'_id':0,'id':1,'status':1,'recovery':1}))
         result = _case_response(case)
@@ -189,7 +188,8 @@ def create_cases_blueprint(*, check_connection, get_db):
         if result.matched_count == 0:
             return _api_error("Case not found", 404, "CASE_NOT_FOUND")
         activity(db, case_id, "Updated case: " + ", ".join(sorted(data)) + ".")
-        return jsonify(_case_response(db.cases.find_one({"id": case_id})))
+        case = db.cases.find_one({"id": case_id})
+        return jsonify(_case_response(current_screening(db, current_findings(db, case))))
 
 
     @blueprint.route("/api/cases/<case_id>/notes", methods=["POST"])
@@ -229,6 +229,7 @@ def create_cases_blueprint(*, check_connection, get_db):
         query = case_query()
         cases = list(db.cases.find({**query, "status": {"$ne": "CLOSED"}}, {"_id": 0})
                      .sort("threatScore", -1).limit(10))
+        cases = [current_findings(db, case) for case in cases]
         case_totals = list(db.cases.aggregate([{"$match": query}, {"$group": {"_id": None,
             "evidence": {"$sum": "$counts.evidence"}, "iocs": {"$sum": "$counts.iocs"}}}]))
         totals = case_totals[0] if case_totals else {}
@@ -257,9 +258,10 @@ def create_cases_blueprint(*, check_connection, get_db):
         """Return the triage summary for a case, or null if not yet scored."""
         if not check_connection():
             return _api_error("Database not available", 503, "DB_UNAVAILABLE")
-        case = get_db().cases.find_one({"id": case_id})
+        db = get_db()
+        case = db.cases.find_one({"id": case_id})
         if not case or _is_demo_case(case):
             return _api_error("Case not found", 404, "CASE_NOT_FOUND")
-        return jsonify(triage(case))
+        return jsonify(triage(current_findings(db, case)))
 
     return blueprint
