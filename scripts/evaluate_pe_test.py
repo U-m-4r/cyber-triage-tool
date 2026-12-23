@@ -11,12 +11,14 @@ import numpy as np
 from evaluation.external_metrics import binary_metrics
 from ml.network_experiment import sha,write_once
 from ml.pe_features import get_extractor,DIMENSIONS
-from ml.pe_malware_detector import get_model_metadata,load_model,DEFAULT_THRESHOLD,DEFAULT_MAX_BYTES
+from ml.pe_malware_detector import get_model_metadata,load_model,DEFAULT_THRESHOLD
 
 OUT=Path(os.getenv('PE_TEST_RESULTS','test-results/issue-7'))
 WORK=Path(os.getenv('PE_TEST_WORK','.test-artifacts/issue7'))
 ARCHIVES=Path('.test-artifacts/issue7')
 REVISION='3d23efef7c0f0b702c5024400cfff4c3744a3832'
+# Keep the historical Issue 7 coverage subset reproducible across live limit changes.
+ISSUE7_SCOPE_MAX_BYTES=2*1024*1024
 
 
 def download():
@@ -108,7 +110,7 @@ def evaluate():
                                     'week':row['week_id'],'first_submission_date':row['first_submission_date'],
                                     'size':size,'entropy':row['general']['entropy'],'section_count':((row.get('header') or {}).get('coff') or {}).get('number_of_sections'),
                                     'import_count':sum(len(v) for v in row['imports'].values()),'app_header_proxy':proxy,
-                                    'within_live_scope_proxy':proxy and size<=DEFAULT_MAX_BYTES})
+                                    'within_live_scope_proxy':proxy and size<=ISSUE7_SCOPE_MAX_BYTES})
                                 if len(batch)==256:flush(output)
                             except Exception as exc:
                                 counts['errors']+=1;errors.write(json.dumps({'archive':archive,'member':member,'line':number,'reason':str(exc)})+'\n')
@@ -130,7 +132,7 @@ def evaluate():
     from scripts.diagnose_issue6 import curves
     write_once(OUT/'curves.json',curves(frame.label.to_numpy(),frame.score.to_numpy()))
     scope={str(k):{'rows':len(f),'metrics':metrics(f)} for k,f in frame.groupby('within_live_scope_proxy')}
-    size={str(k):{'rows':len(f),'malicious':int(f.label.sum()),'benign':int((f.label==0).sum())} for k,f in frame.groupby(frame['size']>DEFAULT_MAX_BYTES)}
+    size={str(k):{'rows':len(f),'malicious':int(f.label.sum()),'benign':int((f.label==0).sum())} for k,f in frame.groupby(frame['size']>ISSUE7_SCOPE_MAX_BYTES)}
     result={'model':get_model_metadata(),'threshold':DEFAULT_THRESHOLD,'overall':overall,'per_type':per_type,
         'unique_identity_metrics':metrics(unique),'duplicate_label_conflicts':int((frame.groupby('sha256').label.nunique()>1).sum()),
         'per_week':by_week,'weeks':dict(weeks),'record_counts':dict(counts),'false_positive_analysis':false_positive,

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from backend import screening
 from forensics import yara_scanner
+from ml.pe_malware_detector import get_model_metadata
 from ml.risk_scorer import RiskScorer
 
 
@@ -140,7 +141,8 @@ def test_native_event_rule_preserves_identity(client):
 
 
 @pytest.mark.parametrize('option,expected', [({'PE_ML_OPTIONS':{'model_path':'missing.model'}}, 'UNAVAILABLE'),
-    ({'SCREENING_LIMITS':{'max_pe_bytes':1}}, 'SKIPPED_LIMIT')])
+    ({'SCREENING_LIMITS':{'max_pe_bytes':1}}, 'SKIPPED_LIMIT'),
+    ({'PE_ML_OPTIONS':{'max_bytes':1}}, 'SKIPPED_LIMIT')])
 def test_real_pe_unavailable_and_limit(client, isolated_app, option, expected):
     path = launcher()
     isolated_app.config.update(option)
@@ -149,6 +151,27 @@ def test_real_pe_unavailable_and_limit(client, isolated_app, option, expected):
     assert result['screening']['pe_ml']['status'] == expected
     assert result['screening']['yara']['status'] == ('COMPLETED' if yara_scanner.AVAILABLE else 'UNAVAILABLE')
     assert result['overall_scan_status'] == 'PARTIAL'
+
+
+def test_standalone_pe_classifies_at_four_mib_and_skips_above_it(client):
+    cap = 4 * 1024 * 1024
+    capabilities = client.get('/api/forensics/capabilities').json
+    assert capabilities['limits']['max_pe_bytes'] == cap
+    if not get_model_metadata()['available']:
+        pytest.skip('Frozen PE model or dependencies unavailable')
+
+    data = launcher().read_bytes().ljust(cap, b'\x00')
+    code, result = upload(client, data, 'boundary.exe')
+    assert code == 200, result
+    pe = result['records'][0]['pe_ml']
+    assert pe['status'] == 'CLASSIFIED'
+    assert pe['threshold'] == 0.5
+    assert pe['sha256'] == hashlib.sha256(data).hexdigest()
+
+    code, result = upload(client, data + b'\x00', 'over-limit.exe')
+    assert code == 200, result
+    assert result['records'][0]['pe_ml']['status'] == 'SKIPPED_TOO_LARGE'
+    assert result['screening']['pe_ml']['status'] == 'SKIPPED_LIMIT'
 
 
 def test_corrupt_pe_has_failed_extraction(client):

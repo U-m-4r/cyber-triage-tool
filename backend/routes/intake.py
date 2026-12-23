@@ -21,6 +21,7 @@ from backend.routes.models import (
 from backend.routes.shared import _api_error, _save_uploaded_file
 from evaluation.evaluate import evaluate_predictions
 from forensics import disk_image, evtx_parser, registry_parser, threat_intel, yara_scanner
+from ml import pe_malware_detector
 from ml.attack_family import attribute_attack_family
 from ml.baseline import BaselineError, baseline_metadata
 from ml.ingestion import ParserError
@@ -35,6 +36,13 @@ _DISK_EXTS = {".dd", ".raw", ".img", ".e01", ".001"}
 
 def _scan_evidence(filepath, custody):
     return screening.raw_yara(filepath, custody, current_app.config)
+
+
+def _pe_screening_options():
+    options = current_app.config.get('PE_ML_OPTIONS') or {}
+    ceiling = pe_malware_detector.DEFAULT_MAX_BYTES
+    screening_limit = current_app.config['SCREENING_LIMITS'].get('max_pe_bytes', ceiling)
+    return {**options, 'max_bytes': min(ceiling, screening_limit, options.get('max_bytes', ceiling))}
 
 
 def _native_upload():
@@ -391,13 +399,14 @@ def create_intake_blueprint(*, check_connection, get_db, persist_intake):
             "pcap": {"available": pcap_available,
                      "reason": "" if pcap_available else "Install scapy for offline PCAP reading; exported flow CSVs remain supported."},
             "limits": {"max_upload_bytes": current_app.config['MAX_CONTENT_LENGTH'],
-                       **current_app.config['SCREENING_LIMITS']},
+                       **current_app.config['SCREENING_LIMITS'],
+                       "max_pe_bytes": _pe_screening_options()['max_bytes']},
             "evtx": {"available": evtx_parser.AVAILABLE, "reason": evtx_parser.UNAVAILABLE_REASON},
             "registry": {"available": registry_parser.AVAILABLE, "reason": registry_parser.UNAVAILABLE_REASON},
             "yara": {"available": yara_scanner.AVAILABLE and current_app.config.get('SCREENING_YARA_ENABLED', True),
                      "reason": yara_scanner.UNAVAILABLE_REASON or (None if current_app.config.get('SCREENING_YARA_ENABLED', True) else 'Disabled by deployment configuration')},
             "disk_image": {"available": disk_image.AVAILABLE, "reason": disk_image.UNAVAILABLE_REASON},
-            "pe_malware_ml": disk_image.pe_malware_detector.get_model_metadata(
+            "pe_malware_ml": pe_malware_detector.get_model_metadata(
                 (current_app.config.get('PE_ML_OPTIONS') or {}).get('model_path')),
             "threat_intel": threat_intel.providers_available(),
         })
@@ -429,21 +438,21 @@ def create_intake_blueprint(*, check_connection, get_db, persist_intake):
                     disk_scan = screening.scan_disk_image(filepath,
                         limits=disk_image.ScanLimits(**current_app.config.get('DISK_SCAN_LIMITS', {})),
                         rules_dir=current_app.config.get('YARA_RULES_DIR'),
-                        pe_options=current_app.config.get('PE_ML_OPTIONS'),
+                        pe_options=_pe_screening_options(),
                         yara_enabled=current_app.config.get('SCREENING_YARA_ENABLED', True))
                     for artifact in disk_scan['findings']:
                         artifact['evidence_sha256'] = custody['sha256']
                         artifact['evidence_source'] = custody['original_filename']
                     kind, df = 'disk_image', pd.DataFrame(disk_scan['findings'])
                 elif evidence_type == 'pe':
-                    maximum = min(2*1024*1024, current_app.config.get('SCREENING_LIMITS', {}).get('max_pe_bytes', 2*1024*1024))
+                    pe_options = _pe_screening_options()
+                    maximum = pe_options['max_bytes']
                     iocs, yara_status = _scan_evidence(filepath, custody)
                     if custody['size_bytes'] > maximum:
                         pe = {'status':'SKIPPED_TOO_LARGE', 'reason':'Standalone PE byte limit exceeded'}
                     else:
-                        from ml.pe_malware_detector import predict_file
                         with open(filepath, 'rb') as source:
-                            pe = predict_file(source.read(maximum+1), **current_app.config.get('PE_ML_OPTIONS', {}))
+                            pe = pe_malware_detector.predict_file(source.read(maximum+1), **pe_options)
                     kind = 'pe'
                     df = pd.DataFrame([{'artifact_type':'file', 'FileName':custody['original_filename'],
                         'FilePath':custody['original_filename'], 'FileSizeBytes':custody['size_bytes'],

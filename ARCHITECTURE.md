@@ -91,6 +91,10 @@ never initiate reanalysis.
   Completed no-match records can score zero. YARA and PE results have
   evidence-specific semantics. Unavailable scanners contribute coverage
   limitations.
+- [Static PE classification](docs/pe_malware.md) uses a 4 MiB worker input
+  ceiling for standalone uploads and complete files read from disk images.
+  Deployments can lower that ceiling. The Issue 7 evaluation keeps its
+  original 2 MiB eligibility subset for reproducibility.
 - [FORMULAS.md](FORMULAS.md) explains network fusion, review floors, priority
   bands, and shared evaluation calculations. [evaluation/evaluate.py](evaluation/evaluate.py)
   owns the API metric calculation. The dashboard reads validated saved

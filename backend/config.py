@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import sys
 
+from ml.pe_malware_detector import DEFAULT_MAX_BYTES
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -112,7 +114,7 @@ def load_config(overrides=None):
         "SCREENING_LIMITS": {
             "max_yara_bytes": 16 * 1024 * 1024,
             "max_parse_bytes": 16 * 1024 * 1024,
-            "max_pe_bytes": 2 * 1024 * 1024,
+            "max_pe_bytes": DEFAULT_MAX_BYTES,
             "max_records": 100000,
             "max_findings": 1000,
             "max_parser_seconds": 60,
