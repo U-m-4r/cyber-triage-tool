@@ -1,7 +1,7 @@
 /**
  * Shared foundation for the cinematic routes (landing + login).
  *
- * Layout tokens follow frontend/landingpage.md. Two deliberate deviations:
+ * Two details of the headline layout:
  *
  *  1. `--display-size` / `--display-leading` carry a `min(..., vw)` guard. The
  *     reference sizes the headline off viewport *height* only, which is safe for

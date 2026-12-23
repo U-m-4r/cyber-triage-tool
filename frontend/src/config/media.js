@@ -1,8 +1,7 @@
 /**
  * Media configuration for the cinematic routes.
  *
- * `BACKGROUND_VIDEO_SRC` currently points at the asset referenced by
- * frontend/landingpage.md, which is hosted on a third-party CloudFront
+ * `BACKGROUND_VIDEO_SRC` currently points at an asset on a third-party CloudFront
  * distribution. Replace it with a self-hosted file (e.g. /media/triage-loop.mp4
  * placed in frontend/public) before any deployment — an external CDN we do not
  * control is not a dependency this page should carry.

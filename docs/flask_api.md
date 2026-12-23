@@ -1,105 +1,83 @@
 # Flask API
 
-Run `python backend/app.py` from the repository root. The API listens on port 5001.
-Set `CYBER_TRIAGE_API_TOKEN` and `CORS_ALLOWED_ORIGINS` for shared deployments.
-Protected endpoints accept `Authorization: Bearer <token>` or `X-API-Key`.
-All `/api/*` routes except health, readiness and capabilities are protected when
-the token is configured. OPTIONS remains available for CORS. Production requires
-a token and explicit allowed origins; the local access UI can supply the token.
-Uploads are hashed with SHA-256 at intake, stored under UUID names in `temp/`,
-and removed after processing, including failures.
+The default local base is `http://127.0.0.1:5001/api`. Flask registers the four
+blueprints described below. When a shared API token is configured, send it as
+`Authorization: Bearer <token>` or `X-API-Key`. The public probes are
+`/api/health`, `/api/ready`, and `/api/forensics/capabilities`.
+Errors use `{"error":{"code":"...","message":"..."}}`. Intake errors may
+also include `overall_scan_status` and `warnings`.
 
-## Network endpoints
+## Case queries and review
 
-`POST /api/analyze` accepts a network flow CSV in multipart field `file`. It uses
-only the [approved baseline](baseline.md), returning `summary`, the top 100
-`artifacts`, `evidence`, `baseline` (schema and dataset provenance),
-`preprocessing` (row counts), and `drift` (fixed-reference PSI). Optional
-`caseId` requires an existing case and an available database (404/503 otherwise).
-`persisted` reports whether analysis persistence completed. An `evaluation` block
-with actual classification metrics is included when a supported label exists.
+| Method and route | Contract |
+| --- | --- |
+| `GET /api/cases` | Paginated live case listing with supported filters and sort order. |
+| `POST /api/cases` | Create a validated case from a JSON object. |
+| `GET /api/cases/<case_id>` | Saved case with current findings and separate workflow `status` and `ingestionStatus`. |
+| `PUT /api/cases/<case_id>` | Apply permitted case changes from a JSON object. |
+| `POST /api/cases/<case_id>/notes` | Append a note using `{"text":"..."}`. |
+| `GET /api/artifacts` | Paginated artifacts. Supports `caseId` or `case_id`, `type`, `severity`, `from`, `to`, `q`, and `view`. Views `all`, `if_anomaly`, `network_flags`, and `rule_matches` filter before pagination. |
+| `PUT /api/cases/<case_id>/artifacts/<artifact_id>/review` | Set boolean `reviewed` and an optional `note`. Returns the finding and review history. A review does not change risk. |
+| `GET /api/activity` | Persisted activity feed. |
+| `GET /api/dashboard` | Aggregate counts, recent activity, and case summary data. |
+| `GET /api/triage/<case_id>` | Saved case triage summary. |
 
-`POST /api/evaluate` accepts the same schema with a label column. It evaluates
-the fixed baseline on retained uploaded rows, with `evaluation_mode` set to
-`fixed_baseline` and `records` containing `total`, `train: 0`, and `test: total`.
-It returns `metrics`, `baseline`, `preprocessing`, `drift`, and `evidence`.
-It does not split uploaded data or fit any estimator. These metrics describe the
-uploaded batch; it may overlap training data and is not automatically a holdout.
+## Evidence intake
 
-Both endpoints accept an optional `?label_column=Name` override. Automatic labels
-include `Attack Type`, `Label`, `label`, `Class`, `class`, `Target`, `target`,
-`attack_type`, and `Attack`. Benign tokens include `BENIGN`, `Normal Traffic`,
-`normal`, `0`, and `benign traffic`; other labels map to attack.
-Only evaluate when the uploaded labels are meaningful.
+All three intake uploads use multipart field `file` and accept optional
+`caseId`. A case-scoped request requires a live case in an available database.
+Inspect returned persistence fields before treating an analysis-only result as
+saved. The upload size limit defaults to 128 MiB for the whole multipart
+request. Per-parser limits are separate and visible in capabilities.
 
-`GET /api/health` preserves liveness and MongoDB status, and adds
-`network_baseline.status` (`ready` or `unavailable`). Liveness can be healthy
-while network inference is unavailable. Missing-model health does not train.
-`ready` is false when either the approved baseline or database is unavailable.
-`GET /api/ready` returns HTTP 503 in that state and HTTP 200 only when both are ready.
-App construction is inert: initialize indexes explicitly with the `init-db` CLI.
+| Method and route | Contract |
+| --- | --- |
+| `POST /api/analyze` | Analyze compatible flow CSV. Accepts `detector=baseline\|supervised` and dataset selection for the CICIDS2018 adapter. Returns a summary, up to 100 response artifacts, model metadata, coverage and custody. Labeled input may also produce evaluation metrics. |
+| `POST /api/ingest` | Parse supported exports or captures, with optional multipart `kind`. Returns artifacts, summary, stored count, custody, and screening information. A compatible network input uses the selected frozen model. |
+| `POST /api/forensics/ingest` | Screen supported native evidence such as EVTX, registry hives, disk images, and PE files. Return parsing and scanner coverage, analyzed artifacts, findings and custody. |
+| `GET /api/ingestions` | Paginated saved intake records. |
+| `GET /api/cases/<case_id>/evidence/<intake_id>/original` | Download verified archived bytes. Returns 410 for an original that is unavailable and 409 on archive integrity failure. |
+| `GET /api/forensics/capabilities` | Available parsers, optional scanners and providers, and effective limits. |
+| `GET /api/forensics/rules` | YARA availability, compiled rules and ruleset identity, plus the separate forensic heuristic inventory. |
 
-Errors use `{"error": {"code": "...", "message": "..."}}`:
+Duplicate successful case intakes reuse the existing intake when the same
+identity is found. Failed publication rolls back writes where possible or
+retains a recoverable state. See [custody and recovery](development.md#evidence-custody-and-recovery).
 
-| HTTP | Code | Meaning |
-| --- | --- | --- |
-| 503 | `MODEL_MISSING` | Approved bundle absent; operator must train offline |
-| 503 | `MODEL_INVALID` | Corrupt, incomplete, incompatible, or legacy artifact |
-| 400 | `MISSING_FEATURES` | Required missing network column names are listed |
-| 400 | `EMPTY_NETWORK_DATA` | No finite numeric feature rows remain |
-| 400 | `INVALID_NETWORK_DATA` | Malformed/duplicate headers or invalid numeric range |
-| 400 | `WRONG_ARTIFACT_TYPE` | Non-network records on a network inference path |
-| 400 | `MISSING_LABEL_COLUMN` | Evaluation has no usable label column |
-| 401 | `UNAUTHORIZED` | Configured shared token missing or invalid |
-| 413 | `HTTP_413` | Configured upload size limit exceeded |
-| 503 | `DB_UNAVAILABLE` | Required database unavailable; no development/test fallback |
-| 503 | `PERSISTENCE_FAILED` | A write was not confirmed; partial multi-document writes remain possible |
+## Models, readiness, and evaluation
 
-## Other evidence and persistence
+| Method and route | Contract |
+| --- | --- |
+| `GET /api/health` | Liveness, database status, and model readiness. |
+| `GET /api/ready` | 200 when MongoDB and the configured default network detector are ready. Otherwise 503. |
+| `GET /api/session` | Validate access to the configured API. |
+| `GET /api/model` | Current detector inventory, default, artifact provenance, and decision thresholds. |
+| `GET /api/model/supervised` | Supervised model availability and metadata. |
+| `POST /api/model/attack-family` | Conditional attribution for supported network features sent as JSON or an uploaded CSV. |
+| `POST /api/triage/signals` | Derive a triage recommendation from structured detector signals. |
+| `POST /api/evaluate` | Evaluate the selected frozen network detector on uploaded labeled rows. |
+| `GET /api/evaluations` | List validated saved evaluation sources. |
+| `GET /api/evaluations/<key>` | Retrieve one validated saved evaluation source. |
 
-`POST /api/ingest` takes `file`, optional `kind` (`evtx`, `registry`, `pcap`,
-`file`), and optional `caseId`. Supply a kind for ambiguous CSV/JSON exports.
-Network records use the approved model, scaler, and drift reference, with the
-same missing-feature/model errors. Other source types retain their domain-rule
-scoring and continue working without a network baseline. Responses include
-`summary`, `artifacts`, `stored`, `kind`, and `evidence`. Network responses also
-include `baseline`, `preprocessing`, and `drift`.
+Evaluation takes multipart `file`, an optional detector selector, and an
+optional `label_column` query override. `records.train` is always zero.
+`evaluation_mode` identifies `fixed_baseline` or `fixed_supervised`. The
+response carries observed metrics and the selected model metadata. The
+supervised path accepts an explicit supported threshold override for eligible
+inputs. External dataset analysis rejects threshold overrides. Requests do
+not fit or save estimators or establish holdout independence.
 
-`GET /api/artifacts` filters persisted artifacts by type, severity, case ID,
-ingestion time, and limit. MongoDB is optional for analysis but required for
-artifact retrieval, case CRUD, dashboard, and report persistence.
+## Reports
 
-`GET /api/forensics/capabilities` reports optional EVTX, registry, YARA,
-disk-image, and threat-intel support. `POST /api/forensics/ingest` preserves the
-native EVTX/hive/disk-image parsing path, rule findings, YARA IOCs, threat-intel
-enrichment, and chain of custody. It never uses the network model.
-`custody_persisted` reports whether its case custody update completed.
+| Method and route | Contract |
+| --- | --- |
+| `POST /api/report` | Generate a PDF for the current saved case from JSON `{"caseId":"..."}`. |
+| `GET /api/report/<case_id>` | Generate and download a new report via the legacy URL. |
+| `GET /api/reports/<case_id>` | List up to 20 recent report records. |
+| `GET /api/reports/<case_id>/<report_id>` | Return the original archived PDF after SHA-256 verification. |
 
-Case/dashboard routes remain `/api/cases`, `/api/cases/<id>`,
-`/api/dashboard`, and `/api/triage/<id>`. PDF generation is implemented via
-`POST /api/report` with `{"caseId": "..."}` or `GET /api/report/<id>`;
-`GET /api/reports/<id>` lists prior reports.
-Report metadata/archive failures return 503. New reports retain PDF bytes and a
-case snapshot; `GET /api/reports/<caseId>/<reportId>` verifies SHA-256 and returns
-the archived original without regenerating it. Legacy metadata-only entries
-have no original PDF. Incomplete new intakes block generation with 409.
-`GET /api/cases/<caseId>/evidence/<intakeId>/original` downloads a verified
-preserved original; missing historical originals return 410.
-`PUT /api/cases/<caseId>/artifacts/<artifactId>/review` accepts
-`{"reviewed":true,"note":"optional examiner note"}`; scores are immutable through
-this route and transitions are saved atomically on the artifact.
-`GET /api/forensics/rules` inventories actual compiled rules and separately lists
-forensic heuristics. Artifact views: `all`, `if_anomaly`, `network_flags`,
-`rule_matches`, selected by `GET /api/artifacts?view=...` before pagination.
-Live triage
-summary derivation remains incomplete; authored summaries are restricted to the
-explicit demo database. Case responses mark known demo records with `dataMode`.
-
-Example from the repository root after baseline setup:
-
-```bash
-curl http://localhost:5001/api/health
-curl -X POST -F "file=@your_flows.csv" http://localhost:5001/api/analyze
-curl -X POST -F "file=@your_labeled_flows.csv" http://localhost:5001/api/evaluate
-curl -X POST -F "file=@files.csv" -F "kind=file" http://localhost:5001/api/ingest
-```
+New reports save the PDF bytes and the case snapshot. A generation request
+returns 409 if intake or reanalysis is incomplete or the case changes while
+being read. Archived downloads return 410 when the historical PDF was never
+archived and 409 on integrity failure. PDF and evidence downloads are
+attachments. The frontend uses its authenticated download path for both.

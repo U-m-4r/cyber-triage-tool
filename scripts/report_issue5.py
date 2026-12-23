@@ -84,7 +84,7 @@ def main():
         '- tests/test_unified_screening.py; scripts/{acquire_issue5_fixtures,prepare_issue5_network_demo,verify_issue5,render_issue5_reports,report_issue5,serve_issue5_demo}.py; '
         'scripts/prepare_external_demo.py adds separate output arguments without altering historical defaults.', '',
         '## Policy, reproduction and limitations', '',
-        'See [support/applicability matrix, risk policy, limits and exact commands](../../docs/unified-screening.md). '
+        'See the current [screening architecture](../../ARCHITECTURE.md) and [scoring policy](../../FORMULAS.md). '
         'Fixture source revisions, SHA-256 and verified upstream Apache-2.0 licenses are in fixture-provenance.json. '
         'Raw native fixtures, executable bytes, original network records, databases and full PDFs remain ignored.',
         'YARA does not establish malware; ML scores are not calibrated confidence. File inventories do not provide file bytes. '

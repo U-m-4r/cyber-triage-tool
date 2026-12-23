@@ -5,6 +5,9 @@ run. Use [current project status](project-hardening.md) for the present model,
 measured results, enabled rules and limitations. Do not present the older numbers
 below as current results.
 
+File references below record the paths reviewed at the time. The original
+slide draft and some of its companion notes have since been retired.
+
 Companion to `scripts/verify_results.py`. Everything below is derived from
 `evaluation/results.json` (run of 2026-08-27, commit `00379bc`) and from the
 code in `ml/` and `evaluation/`. Regenerate the evidence with:
