@@ -39,11 +39,11 @@ export default function CasesPage() {
       </form>
     </details>
     <div className="integration-controls">
-      <input aria-label="Search investigations" placeholder="Search ID, title, host, examiner" value={params.get('q') || ''} onChange={e => filter('q', e.target.value)} />
-      <select aria-label="Case status" value={params.get('status') || ''} onChange={e => filter('status', e.target.value)}>
+      <input id="cases-search" name="q" aria-label="Search investigations" placeholder="Search ID, title, host, examiner" value={params.get('q') || ''} onChange={e => filter('q', e.target.value)} />
+      <select id="cases-status" name="status" aria-label="Case status" value={params.get('status') || ''} onChange={e => filter('status', e.target.value)}>
         <option value="">All statuses</option>{['INGESTING', 'ANALYZING', 'REVIEW', 'CLOSED'].map(s => <option key={s}>{s}</option>)}
       </select>
-      <select aria-label="Sort cases" value={params.get('sort') || 'openedAt'} onChange={e => filter('sort', e.target.value)}>
+      <select id="cases-sort" name="sort" aria-label="Sort cases" value={params.get('sort') || 'openedAt'} onChange={e => filter('sort', e.target.value)}>
         <option value="openedAt">Newest</option><option value="threatScore">Highest risk</option><option value="title">Title (Z–A)</option>
       </select><button onClick={() => refresh(v => v + 1)}>Refresh</button>
     </div>

@@ -11,7 +11,7 @@ export default function TopBar({ onToggleNav, navOpen }) {
     <div className="app-topbar__brand-slot"><button type="button" className="app-topbar__nav-toggle" onClick={onToggleNav} aria-expanded={navOpen} aria-label="Toggle navigation"><Icon name="menu" size={18} /></button>
       <Link className="app-topbar__brand" to="/dashboard"><BrandMark size={22} /> CYBER TRIAGE</Link></div>
     <form className="app-topbar__search" onSubmit={e => { e.preventDefault(); navigate(`/cases?q=${encodeURIComponent(query)}`) }}>
-      <input type="search" aria-label="Search cases" placeholder="Search cases, hosts, investigators…" value={query} onChange={e => setQuery(e.target.value)} />
+      <input id="topbar-case-search" name="q" type="search" aria-label="Search cases" placeholder="Search cases, hosts, investigators…" value={query} onChange={e => setQuery(e.target.value)} />
       <button type="submit" aria-label="Submit case search"><Icon name="search" size={15} /></button>
     </form>
     <div className="app-topbar__actions"><Link to="/timeline">Activity</Link><div className="app-topbar__session">

@@ -33,7 +33,12 @@ def read_source(key):
     pins=json.loads((ROOT/'evaluation/presentation-manifest.json').read_text())
     with path.open('rb') as source:
         data=source.read(MAX_SOURCE_BYTES+1)
-    if len(data)>MAX_SOURCE_BYTES or hashlib.sha256(data).hexdigest()!=pins[key]['sha256']:
+    if len(data)>MAX_SOURCE_BYTES:
+        raise ValueError('Saved result checksum/size verification failed')
+    expected=pins[key]['sha256']
+    digest=hashlib.sha256(data).hexdigest()
+    # Historical JSON pins were recorded on Windows CRLF checkouts; Git stores LF.
+    if digest!=expected and (b'\r' in data or hashlib.sha256(data.replace(b'\n',b'\r\n')).hexdigest()!=expected):
         raise ValueError('Saved result checksum/size verification failed')
     def invalid(value):raise ValueError('Nonfinite JSON value')
     return json.loads(data,parse_constant=invalid),pins[key]

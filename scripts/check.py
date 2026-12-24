@@ -26,7 +26,7 @@ def main():
         p
         for folder in ("backend", "ml", "forensics", "evaluation", "scripts", "tests")
         for p in (ROOT / folder).rglob("*.py")
-        if "__pycache__" not in p.parts
+        if not {"__pycache__", "venv", ".venv"}.intersection(p.parts)
     ]
     for path in sources:
         ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
