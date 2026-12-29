@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import socket
+from collections import Counter
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -149,17 +150,32 @@ def screening_summary(screening):
     return summary
 
 
+def artifact_summary_groups(db, query):
+    """Collect both dimensions in the same pass used to calculate case risk."""
+    return list(db.artifacts.aggregate([
+        {"$match": query},
+        {"$group": {"_id": {"priority": "$priority", "type": "$artifact_type"},
+                    "count": {"$sum": 1}, "max": {"$max": "$risk_score"},
+                    "positive": {"$sum": {"$cond": [{"$gt": ["$risk_score", 0]}, 1, 0]}}}},
+    ]))
+
+
+def artifact_distributions(groups):
+    priorities, types = Counter(), Counter()
+    for group in groups:
+        priorities[group["_id"].get("priority")] += group["count"]
+        types[group["_id"].get("type")] += group["count"]
+    return priorities, types
+
+
 def refresh_case_summary(db, case_id):
     """Rebuild the case summary from saved artifacts and evidence sources."""
     case_query = {"id": case_id}
     artifact_query = {"case_id": case_id}
     case = db.cases.find_one(case_query)
     sources = case.get("evidence", {}).get("sources", [])
-    bands = list(db.artifacts.aggregate([
-        {"$match": artifact_query},
-        {"$group": {"_id": "$priority", "count": {"$sum": 1}, "max": {"$max": "$risk_score"},
-                    "positive": {"$sum": {"$cond": [{"$gt": ["$risk_score", 0]}, 1, 0]}}}},
-    ]))
+    groups = artifact_summary_groups(db, artifact_query)
+    priorities, types = artifact_distributions(groups)
     top = (
         db.artifacts.find({**artifact_query, "risk_score": {"$gt": 0}}, {"_id": 0, "artifact_id": 1})
         .sort([("risk_score", -1), ("artifact_id", 1)])
@@ -167,7 +183,7 @@ def refresh_case_summary(db, case_id):
     )
 
     # Zero is a measured score. An empty case starts with no score and INFO severity.
-    scores = [band["max"] for band in bands if band["max"] is not None]
+    scores = [group["max"] for group in groups if group["max"] is not None]
     for source in sources:
         screening = source.get("screening_result") or {}
         if screening.get('max_finding_risk'):
@@ -184,11 +200,12 @@ def refresh_case_summary(db, case_id):
         "severity": "INFO" if maximum is None else RiskScorer().assign_priority(maximum),
         "findings": [{"id": doc["artifact_id"]} for doc in top],
         "counts.evidence": len(sources),
-        "counts.artifacts": sum(band["count"] for band in bands),
+        "counts.artifacts": sum(priorities.values()),
         "counts.iocs": len(case.get("iocs", [])),
-        "counts.criticalFindings": sum(band["count"] for band in bands if band["_id"] == "CRITICAL"),
-        "counts.priorityFindings": sum(band["positive"] for band in bands),
-        "artifactPriorities": [{"severity": band["_id"], "count": band["count"]} for band in bands],
+        "counts.criticalFindings": priorities["CRITICAL"],
+        "counts.priorityFindings": sum(group["positive"] for group in groups),
+        "artifactPriorities": [{"severity": key, "count": n} for key, n in priorities.items()],
+        "artifactTypes": [{"type": key, "count": n} for key, n in types.items()],
         "scoredAt": now(),
     }})
 
@@ -337,8 +354,14 @@ def current_findings(db, case):
     """Hydrate cached findings from canonical records without rewriting history."""
     ids = [f['id'] for f in case.get('findings', []) if f.get('id')]
     if ids:
-        docs = {d['artifact_id']:d for d in db.artifacts.find(
-            {'case_id':case['id'], 'artifact_id':{'$in':ids}}, {'_id':0})}
+        # Current intakes use the artifact ID as MongoDB's indexed primary key.
+        # Older records used ObjectIds, so resolve only missing references by field.
+        docs = {d['artifact_id']: d for d in db.artifacts.find(
+            {'_id': {'$in': ids}, 'case_id': case['id']}, {'_id': 0})}
+        missing = list(set(ids) - docs.keys())
+        if missing:
+            docs.update({d['artifact_id']: d for d in db.artifacts.find(
+                {'case_id': case['id'], 'artifact_id': {'$in': missing}}, {'_id': 0})})
         case = {**case, 'findings':[finding(docs[f['id']]) if f.get('id') in docs else f
                                   for f in case['findings']]}
     return case

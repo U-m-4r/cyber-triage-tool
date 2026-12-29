@@ -14,12 +14,13 @@ also include `overall_scan_status` and `warnings`.
 | `GET /api/cases` | Paginated live case listing with supported filters and sort order. |
 | `POST /api/cases` | Create a validated case from a JSON object. |
 | `GET /api/cases/<case_id>` | Saved case with current findings and separate workflow `status` and `ingestionStatus`. |
+| `GET /api/cases/<case_id>?view=timeline` or `?view=ioc-graph` | Case with a projected `visual` object (`view`, `records`, `truncated`). Returns up to 5,000 timestamp records or 150 relationship records by descending risk and artifact ID for ties. Skips custody and screening previews. |
 | `PUT /api/cases/<case_id>` | Apply permitted case changes from a JSON object. |
 | `POST /api/cases/<case_id>/notes` | Append a note using `{"text":"..."}`. |
 | `GET /api/artifacts` | Paginated artifacts. Supports `caseId` or `case_id`, `type`, `severity`, `from`, `to`, `q`, and `view`. Views `all`, `if_anomaly`, `network_flags`, and `rule_matches` filter before pagination. |
 | `PUT /api/cases/<case_id>/artifacts/<artifact_id>/review` | Set boolean `reviewed` and an optional `note`. Returns the finding and review history. A review does not change risk. |
 | `GET /api/activity` | Persisted activity feed. |
-| `GET /api/dashboard` | Aggregate counts, recent activity, and case summary data. |
+| `GET /api/dashboard` | Aggregate counts, recent activity, and ten open case summaries with up to five ranked findings each. Use case detail for custody, intake results and analyst notes. |
 | `GET /api/triage/<case_id>` | Saved case triage summary. |
 
 ## Evidence intake

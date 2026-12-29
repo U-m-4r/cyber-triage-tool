@@ -1,14 +1,34 @@
 """Case queries, artifact review and investigation updates."""
 import uuid
+from collections import Counter
 
 from flask import Blueprint, current_app, jsonify, request
 from pymongo.errors import DuplicateKeyError
 
 from backend.integration import (
-    DEMO_IDS, LIVE_CASES, activity, case_query, current_findings, current_screening, linked_case_query,
+    DEMO_IDS, LIVE_CASES, activity, artifact_distributions, artifact_summary_groups,
+    case_query, current_findings, current_screening, linked_case_query,
     now, pagination, triage, validated_case,
 )
 from backend.routes.shared import _api_error, _clean_mongo_doc, _is_demo_case
+
+
+def _visual_records(db, case_id, view):
+    """Read a bounded, indexed selection. Never scan all flows on tab changes."""
+    if view == "timeline":
+        fields = ("TimeCreated", "Timestamp", "observed_at", "CreatedTime", "source_file",
+                  "priority", "EventID", "Provider", "artifact_type")
+        limit = 5000
+    else:
+        fields = ("artifact_id", "artifact_type", "priority", "source_file", "Computer",
+                  "Source IP", "Destination IP", "Destination Port", "Src IP", "Dst IP", "Dst Port",
+                  "SourceIp", "DestinationIp", "DestinationPort", "Image", "TargetImage", "EventID",
+                  "Provider", "RegistryKey", "FilePath", "FileName", "matched_rules")
+        limit = 150
+    projection = {"_id": 0, **dict.fromkeys(fields, 1)}
+    rows = list(db.artifacts.find({"case_id": case_id}, projection)
+                .sort([("risk_score", -1), ("artifact_id", 1)]).limit(limit + 1))
+    return {"view": view, "records": rows[:limit], "truncated": len(rows) > limit}
 
 
 def _case_response(case):
@@ -22,6 +42,38 @@ def _case_response(case):
     result.setdefault("findings", [])
     result.setdefault("activity", [])
     return result
+
+
+def _dashboard_distributions(db):
+    """Include closed live cases as before, independently of the top-ten list."""
+    priorities, types = Counter(), Counter()
+    legacy = []
+    fields = {"_id": 0, "id": 1, "counts.artifacts": 1, "artifactPriorities": 1, "artifactTypes": 1}
+    for case in db.cases.find(LIVE_CASES, fields):
+        total = case.get("counts", {}).get("artifacts")
+        bands = case.get("artifactPriorities", [] if total == 0 else None)
+        categories = case.get("artifactTypes")
+        if (bands is None or categories is None or sum(b["count"] for b in bands) != total
+                or sum(c["count"] for c in categories) != total):
+            legacy.append(case["id"])
+            continue
+        for band in bands:
+            priorities[band["severity"]] += band["count"]
+        for category in categories:
+            types[category["type"]] += category["count"]
+
+    # Read old/incomplete summaries in one operation. A GET never rewrites a case.
+    if legacy:
+        groups = artifact_summary_groups(db, {"case_id": {"$in": legacy}})
+        old_bands, old_types = artifact_distributions(groups)
+        priorities.update(old_bands)
+        types.update(old_types)
+
+    rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+    bands = sorted(priorities, key=lambda key: (rank.get(key, 5), str(key)))
+    categories = sorted(types, key=lambda key: (-types[key], str(key)))
+    return ([{"_id": key, "count": priorities[key]} for key in bands],
+            [{"_id": key, "count": types[key]} for key in categories])
 
 
 def create_cases_blueprint(*, check_connection, get_db):
@@ -141,11 +193,18 @@ def create_cases_blueprint(*, check_connection, get_db):
             return _api_error("Database not available", 503, "DB_UNAVAILABLE")
 
         db = get_db()
-        case = db.cases.find_one({"id": case_id})
+        view = request.args.get("view")
+        visual = view in {"timeline", "ioc-graph"}
+        projection = {"evidence.sources.screening_result": 0, "custody": 0} if visual else None
+        case = db.cases.find_one({"id": case_id}, projection)
         if not case or _is_demo_case(case):
             return _api_error(f"Case {case_id} not found", 404, "CASE_NOT_FOUND")
 
-        case = current_screening(db, current_findings(db, case))
+        case = current_findings(db, case)
+        if visual:
+            case["visual"] = _visual_records(db, case_id, view)
+        else:
+            case = current_screening(db, case)
         pending = list(db.ingestions.find({'case_id':case_id, 'recoverable':True,
             'status':{'$in':['processing','failed']}}, {'_id':0,'id':1,'status':1,'recovery':1}))
         result = _case_response(case)
@@ -165,6 +224,7 @@ def create_cases_blueprint(*, check_connection, get_db):
         data.setdefault("id", "CASE-" + uuid.uuid4().hex[:12].upper())
         data.setdefault("status", "INGESTING")
         data.update(threatScore=None, severity="INFO", openedAt=now(),
+            artifactPriorities=[], artifactTypes=[],
             counts={"evidence": 0, "artifacts": 0, "iocs": 0, "criticalFindings": 0},
             findings=[], activity=[], notes=[], custody=[], iocs=[], evidence={"sources": [], "pending": []})
         db = get_db()
@@ -227,18 +287,18 @@ def create_cases_blueprint(*, check_connection, get_db):
         db = get_db()
 
         query = case_query()
-        cases = list(db.cases.find({**query, "status": {"$ne": "CLOSED"}}, {"_id": 0})
+        # A dashboard row needs evidence identities and five triage findings,
+        # not every intake preview, analyst note, or custody record.
+        fields = {"_id": 0, "findings": {"$slice": 5}, "custody": 0, "activity": 0,
+                  "notes": 0, "iocs": 0, "evidence.sources.screening_result": 0,
+                  "evidence.sources.network_analysis": 0, "evidence.sources.disk_scan": 0}
+        cases = list(db.cases.find({**query, "status": {"$ne": "CLOSED"}}, fields)
                      .sort("threatScore", -1).limit(10))
         cases = [current_findings(db, case) for case in cases]
         case_totals = list(db.cases.aggregate([{"$match": query}, {"$group": {"_id": None,
             "evidence": {"$sum": "$counts.evidence"}, "iocs": {"$sum": "$counts.iocs"}}}]))
         totals = case_totals[0] if case_totals else {}
-        # Aggregate artifacts in MongoDB; only distribution counts cross the API.
-        pipeline = [{"$lookup": {"from": "cases", "localField": "case_id", "foreignField": "id", "as": "case"}},
-                    {"$unwind": "$case"},
-                    {"$match": {"case." + key: value for key, value in LIVE_CASES.items()}}]
-        bands = list(db.artifacts.aggregate(pipeline + [{"$group": {"_id": "$priority", "count": {"$sum": 1}}}]))
-        types = list(db.artifacts.aggregate(pipeline + [{"$group": {"_id": "$artifact_type", "count": {"$sum": 1}}}]))
+        bands, types = _dashboard_distributions(db)
         metrics = [{"id": "cases", "label": "Open investigations", "value": db.cases.count_documents({**query, "status": {"$ne": "CLOSED"}})},
                    {"id": "evidence", "label": "Evidence intakes", "value": totals.get("evidence", 0)},
                    {"id": "artifacts", "label": "Stored artifacts", "value": sum(b["count"] for b in bands)},

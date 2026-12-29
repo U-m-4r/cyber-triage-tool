@@ -72,6 +72,11 @@ labels legacy demo cases and excludes them from live listings.
    live in intake receipts or EVTX analysis revisions. Case detail reads
    resolve those previews and still support older inline records. A new
    intake removes older inline copies only when they match a retained preview.
+   The dashboard sums compact `artifactPriorities` and `artifactTypes` counts
+   from all live cases, including closed cases. Missing or inconsistent
+   distributions fall back to grouping the affected cases' artifacts on read.
+   For older installations, run `python -m scripts.backfill_dashboard` once
+   to add missing type counts after checking saved priorities and totals.
 4. The workspace refetches on case or tab changes, relevant return-to-window
    events, and after upload succeeds or fails. Investigator workflow status is
    separate from ingestion completion and recovery warnings.

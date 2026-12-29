@@ -86,13 +86,110 @@ def test_dashboard_uses_database_aggregates_not_seeded_metrics(client, monkeypat
     db.cases.find.return_value.sort.return_value.limit.return_value = []
     db.cases.aggregate.return_value = [{"evidence": 2, "iocs": 0}]
     db.cases.count_documents.return_value = 1
-    db.artifacts.aggregate.side_effect = [[{"_id": "CRITICAL", "count": 3}], [{"_id": "file", "count": 3}]]
+    db.cases.find.return_value.__iter__.return_value = [{
+        "id": "LARGE", "counts": {"artifacts": 2_500_000},
+        "artifactPriorities": [{"severity": "CRITICAL", "count": 3}, {"severity": "LOW", "count": 2_499_997}],
+        "artifactTypes": [{"type": "network", "count": 2_500_000}],
+    }]
     db.activity.find.return_value.sort.return_value.limit.return_value = []
     response = client.get('/api/dashboard')
     assert response.status_code == 200
     assert {m['id']: m['value'] for m in response.json['metrics']} == {
-        'cases': 1, 'evidence': 2, 'artifacts': 3, 'critical': 3}
+        'cases': 1, 'evidence': 2, 'artifacts': 2_500_000, 'critical': 3}
+    assert response.json["artifactTypes"] == [{"_id": "network", "count": 2_500_000}]
+    db.artifacts.aggregate.assert_not_called()
+    db.artifacts.find.assert_not_called()
     db.dashboard.find_one.assert_not_called()
+
+
+def test_dashboard_groups_only_missing_or_inconsistent_summaries():
+    from backend.routes.cases import _dashboard_distributions
+    db = MagicMock()
+    saved = {"id": "OK", "counts": {"artifacts": 4},
+             "artifactPriorities": [{"severity": "LOW", "count": 4}],
+             "artifactTypes": [{"type": "network", "count": 4}]}
+    db.cases.find.return_value = [saved, {"id": "OLD"}, {**saved, "id": "BAD", "artifactTypes": []}]
+    db.artifacts.aggregate.return_value = [
+        {"_id": {"priority": "LOW", "type": "file"}, "count": 2}]
+    bands, types = _dashboard_distributions(db)
+    assert bands == [{"_id": "LOW", "count": 6}]
+    assert types == [{"_id": "network", "count": 4}, {"_id": "file", "count": 2}]
+    pipeline, = db.artifacts.aggregate.call_args.args
+    assert pipeline[0] == {"$match": {"case_id": {"$in": ["OLD", "BAD"]}}}
+    assert not any("$lookup" in stage for stage in pipeline)
+    db.cases.update_one.assert_not_called()
+
+
+@pytest.mark.integration
+def test_case_charts_follow_new_intakes_and_keep_cases_separate(mongo_app):
+    client = mongo_app.test_client()
+    def create(title):
+        return client.post("/api/cases", json={"title": title}).json["id"]
+
+    first, other = create("Graph"), create("Empty")
+    def visual(case, view):
+        return client.get(f"/api/cases/{case}?view={view}").json["visual"]
+
+    assert visual(first, "timeline")["records"] == []
+    for i in (1, 2):
+        csv = f"FileName,FilePath,CreatedTime\nfile{i}.txt,C:/file{i}.txt,2026-01-0{i}T12:00:00Z\n"
+        response = client.post("/api/ingest", data={"caseId": first, "kind": "file",
+            "file": (io.BytesIO(csv.encode()), f"list{i}.csv")})
+        assert response.status_code == 200
+        graph = visual(first, "ioc-graph")
+        assert {r["FileName"] for r in graph["records"]} == {f"file{j}.txt" for j in range(1, i + 1)}
+        timeline = visual(first, "timeline")
+        assert len(timeline["records"]) == i and not timeline["truncated"]
+        assert {r["source_file"] for r in timeline["records"]} == {r["source_file"] for r in graph["records"]}
+        assert visual(other, "ioc-graph")["records"] == []
+        assert visual(other, "timeline")["records"] == []
+    assert "visual" not in client.get(f"/api/cases/{first}").json
+    assert client.get("/api/cases/missing?view=timeline").status_code == 404
+
+
+@pytest.mark.integration
+def test_dashboard_live_distributions_and_legacy_upgrade(mongo_app):
+    from backend.db import get_db
+    from backend.integration import DEMO_IDS, refresh_case_summary
+    from scripts.backfill_dashboard import backfill
+
+    client = mongo_app.test_client()
+    with mongo_app.app_context():
+        db = get_db()
+        assert client.get("/api/dashboard").json["artifactTypes"] == []
+        db.cases.insert_many([
+            {"id": "OPEN", "status": "REVIEW"}, {"id": "OLD", "status": "CLOSED"},
+            {"id": "DEMO", "isDemo": True}, {"id": DEMO_IDS[0]}])
+        def artifact(case, key, kind, priority, score):
+            return {"case_id": case, "artifact_id": key, "artifact_type": kind,
+                    "priority": priority, "risk_score": score}
+
+        db.artifacts.insert_many([
+            {**artifact("OPEN", "A", "network", "CRITICAL", 95), "_id": "A"},
+            artifact("OPEN", "B", "file", "CRITICAL", 90),
+            artifact("OPEN", "C", "network", "LOW", 0),
+            artifact("OLD", "D", "file", "LOW", 0),
+            *[artifact(case, str(case), "file", "HIGH", 80)
+              for case in ("DEMO", DEMO_IDS[0], None, "ORPHAN")]])
+        for case in ("OPEN", "OLD"):
+            refresh_case_summary(db, case)
+        db.cases.update_one({"id": "OLD"}, {"$unset": {"artifactTypes": ""}})
+        before = db.cases.find_one({"id": "OLD"})
+        result = client.get("/api/dashboard").json
+        assert {m["id"]: m["value"] for m in result["metrics"]} == {
+            "cases": 1, "evidence": 0, "artifacts": 4, "critical": 2}
+        assert {b["_id"]: b["count"] for b in result["severityDistribution"]} == {"LOW": 2, "CRITICAL": 2}
+        assert {b["_id"]: b["count"] for b in result["artifactTypes"]} == {"file": 2, "network": 2}
+        assert [f["riskScore"] for f in result["triageSummaries"]["OPEN"]["findings"]] == [95, 90]
+        assert db.cases.find_one({"id": "OLD"}) == before
+        assert backfill(db) == (1, 0)
+        assert db.cases.find_one({"id": "OLD"}) == {**before, "artifactTypes": [{"type": "file", "count": 1}]}
+        assert backfill(db) == (0, 0)
+        assert client.get("/api/dashboard").json == result
+        db.artifacts.insert_one(artifact("OPEN", "E", "file", "LOW", 0))
+        refresh_case_summary(db, "OPEN")
+        after = client.get("/api/dashboard").json
+        assert {b["_id"]: b["count"] for b in after["artifactTypes"]} == {"file": 3, "network": 2}
 
 
 def test_intake_failure_is_not_confirmed_and_keeps_failure_history():
