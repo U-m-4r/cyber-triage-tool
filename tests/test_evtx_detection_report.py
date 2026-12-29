@@ -113,6 +113,25 @@ def test_mixed_report_preserves_event_pe_network_yara_and_forensic_findings():
     assert 'STALE NORMALIZATION' not in text
 
 
+def test_report_distinguishes_container_hits_and_benign_pe_from_ranked_artifacts():
+    screening = {
+        'overall_scan_status': 'COMPLETED', 'evidence_type': 'pe', 'evidence_sha256': 'a' * 64,
+        'coverage': {'findings_total': 1}, 'iocs': [
+            {'input_scope': 'uploaded_container_bytes', 'namespace': 'demo', 'rule': 'TestMarker'}],
+        'screening': {'pe_ml': {
+            'scanner': 'pe_ml', 'status': 'COMPLETED', 'input_scope': 'uploaded_container_bytes',
+            'examined': 1, 'skipped': 0, 'findings': 0, 'processing_seconds': 1, 'scanner_version': '1',
+            'prediction_counts': {'benign': 1, 'malicious': 0}}},
+    }
+    case = {'id': 'REPORT-PE', 'title': 'PE', 'threatScore': 25, 'evidence': {'sources': [
+        {'label': 'demo.bin', 'kind': 'pe', 'state': 'COMPLETED', 'screening_result': screening}]}}
+    text = ' '.join(' '.join(p.extract_text() for p in PdfReader(io.BytesIO(generate_case_report(case))).pages).split())
+    assert 'No findings recorded' not in text
+    assert 'Container-level YARA matches' in text and text.count('TestMarker') == 1
+    assert 'static PE malware classifier' in text and 'Static PE predictions: 1 benign, 0 malicious' in text
+    assert '4. Recommended Action' in text
+
+
 @pytest.mark.integration
 def test_event_payload_warning_excludes_fresh_exports_and_keeps_legacy_native_evtx(mongo_app):
     from backend.db import get_db
@@ -130,6 +149,7 @@ def test_event_payload_warning_excludes_fresh_exports_and_keeps_legacy_native_ev
         assert db.artifacts.count_documents({'case_id': case_id, 'EventData': {'$exists': False}}) == 1
         context = event_report_context(db, case_id)
         assert context['total'] == 1 and context['missing_payload'] == 0
+        assert context['groups'][0]['first'] == context['groups'][0]['last'] == '2026-01-01T12:00:00'
 
         db.ingestions.insert_one({'case_id': case_id, 'id': 'IN-NATIVE', 'status': 'complete',
                                   'screening_result': {'evidence_type': 'evtx'}})
@@ -147,3 +167,5 @@ def test_event_payload_warning_excludes_fresh_exports_and_keeps_legacy_native_ev
     assert report.status_code == 200
     text = '\n'.join(p.extract_text() for p in PdfReader(io.BytesIO(report.data)).pages)
     assert 'STALE NORMALIZATION: 2 stored native EVTX records lack EventData' in text
+    assert text.count('2026-01-01T12:00:00') >= 3
+    assert 'unavailable in historical normalization' not in text

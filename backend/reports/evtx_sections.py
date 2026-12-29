@@ -12,9 +12,11 @@ def event_report_context(db, case_id):
     total = db.artifacts.count_documents(query)
     if not total:
         return None
+    # Exports can retain only observed_at. Never substitute ingestion time.
+    timestamp = {'$ifNull': ['$TimeCreated', {'$ifNull': ['$Timestamp', '$observed_at']}]}
     groups = list(db.artifacts.aggregate([
         {'$match': query}, {'$group': {'_id': {'event_id':'$EventID', 'provider':'$Provider'},
-            'count':{'$sum':1}, 'first':{'$min':'$TimeCreated'}, 'last':{'$max':'$TimeCreated'}}},
+            'count':{'$sum':1}, 'first':{'$min':timestamp}, 'last':{'$max':timestamp}}},
         {'$sort':{'count':-1, '_id.provider':1, '_id.event_id':1}}, {'$limit':61}]))
     suspicious = {**query, 'matched_rules': {'$exists':True, '$nin': [None, '', 'None']}}
     findings = list(db.artifacts.find(suspicious, {'_id':0}).sort('risk_score', -1).limit(50))
@@ -92,10 +94,13 @@ def _build_event_report(case, styles, *, mixed=False):
     if not context['finding_count']:
         elements.append(p('No configured suspicious indicators matched the examined events.'))
     for i, row in enumerate(context['findings'], 1):
-        elements.append(p(f"<b>{i}. Event {row.get('EventID')} - {row.get('Provider')} - {row.get('TimeCreated')}</b>"))
-        elements.append(p(f"Record ID: {row.get('RecordID')}; source: {row.get('source_file')}; "
+        at = row.get('TimeCreated') or row.get('Timestamp') or row.get('observed_at') or 'Time not recorded'
+        provider = row.get('Provider') or 'Provider not recorded'
+        elements.append(p(f"<b>{i}. Event {row.get('EventID')} - {provider} - {at}</b>"))
+        elements.append(p(f"Record ID: {row.get('RecordID', 'Not recorded')}; source: {row.get('source_file')}; "
                           f"risk {row.get('risk_score')}/100; priority {row.get('priority')}."))
-        elements.append(p(row.get('EventSummary') or 'Event summary unavailable in historical normalization.'))
+        if row.get('EventSummary'):
+            elements.append(p(row['EventSummary']))
         for field in ('Image','CommandLine','ParentImage','ParentCommandLine','IntegrityLevel','SourceImage','TargetImage','GrantedAccess'):
             if row.get(field):
                 elements.append(p(f'{field}: {row[field]}'))

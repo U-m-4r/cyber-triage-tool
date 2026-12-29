@@ -86,6 +86,12 @@ def _build_summary(case, styles):
     return elements
 
 
+def _pe_predictions(screening):
+    counts = (screening.get('pe_ml') or {}).get('prediction_counts') or {}
+    if 'benign' in counts and 'malicious' in counts and (counts['benign'] or counts['malicious']):
+        return counts
+
+
 def _build_threat_assessment(case, styles):
     """Threat assessment section."""
     assessment = case.get("assessment") or {}
@@ -110,6 +116,7 @@ def _build_threat_assessment(case, styles):
         if 'anomaly_baseline' in network_detectors:
             confidence_display = 'XGBoost / Isolation Forest detectors and evidence rules'
     if any(s.get('disk_scan', {}).get('pe_ml', {}).get('files_classified', 0)
+           or _pe_predictions((s.get('screening_result') or {}).get('screening', {}))
            for s in case.get('evidence', {}).get('sources', [])):
         confidence_display += ' and static PE malware classifier'
     elements = [
@@ -236,7 +243,11 @@ def _build_findings(case, styles):
             f"Showing {len(findings):,} of {total:,} priority findings. "
             f"{total - len(findings):,} omitted from this PDF.", styles['BodyText2']))
     if not findings:
-        return elements + [Paragraph("No findings recorded.", styles["BodyText2"])]
+        note = "No ranked artifact findings."
+        if any((s.get('screening_result') or {}).get('report_iocs')
+               for s in case.get('evidence', {}).get('sources', [])):
+            note += " Container-level YARA matches are listed under Evidence Status."
+        return elements + [Paragraph(note, styles["BodyText2"])]
     elements.append(Paragraph(
         f"{len(findings)} stored artifacts, ranked by risk. For rules-only evidence, zero means no configured rule matched; "
         "it is not a clean bill of health. Network anomaly scores apply only to network flows. "
@@ -295,7 +306,11 @@ def _build_recommendation(case, styles):
     """Recommended action section."""
     rec = case.get("recommendation")
     if not rec:
-        return []
+        return [
+            Paragraph("4. Recommended Action", styles["SectionHeading"]),
+            Paragraph("Review scan coverage and any flagged records before deciding whether to escalate.",
+                      styles["BodyText2"]),
+        ]
 
     elements = [
         Paragraph("4. Recommended Action", styles["SectionHeading"]),
@@ -355,12 +370,16 @@ def _build_evidence(case, styles):
                     f"SHA-256 {coverage['evidence_sha256']}. "
                     f"Showing {shown:,} of {total:,} screening findings. {total - shown:,} omitted from this PDF. "
                     "No detection does not establish safety. Risk bands are project review policy, not CVSS."), styles['BodyText2']))
-                for scan in coverage['screening'].values():
+                for key, scan in coverage['screening'].items():
                     elements.append(Paragraph(escape(
                         f"{scan['scanner']}: {scan['status']}; scope {scan['input_scope']}; "
                         f"examined {scan['examined']}; skipped {scan['skipped']}; findings {scan['findings']}; "
                         f"seconds {scan['processing_seconds']}; version {scan['scanner_version']}; "
                         f"identifier {scan.get('identifier')}. {scan.get('reason') or ''}"), styles['BodyText2']))
+                    if key == 'pe_ml' and (counts := _pe_predictions(coverage['screening'])):
+                        elements.append(Paragraph(escape(
+                            f"Static PE predictions: {counts['benign']} benign, {counts['malicious']} malicious."),
+                            styles['BodyText2']))
                     if scan.get('skipped_count_exact') is False:
                         elements.append(Paragraph('Enumeration stopped; the remaining skipped population is unknown. Counts are lower bounds.', styles['BodyText2']))
                 for warning in coverage.get('warnings', []):
