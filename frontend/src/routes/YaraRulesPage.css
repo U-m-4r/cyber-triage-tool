@@ -12,9 +12,9 @@
 }
 .yara-list article + article { border-top: 1px solid #364451; }
 .yara-list article > div:first-child { flex: 1 1 320px; min-width: 0; }
-.yara-list strong, .yara-page textarea { font-family: monospace; }
+.yara-list strong, .yara-page textarea { font-family: var(--font-mono); }
 .yara-list p { color: #c4cdda; margin: 6px 0; }
-.yara-list small { color: #a5b4c4; }
+.yara-list small { color: #a5b4c4; font-size: 13px; }
 .yara-page button[role=switch] { min-width: 100px; }
 .yara-page button[aria-checked=true] { background: #123b37; color: #95edd9; border-color: #32796b; }
 .yara-page button.yara-primary { color: #071c21; background: #66d6dd; font-weight: 600; }

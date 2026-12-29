@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import Panel from '../dashboard/Panel.jsx'
+import EventChart from './EventChart.jsx'
 import Icon from '../ui/Icon.jsx'
 import SeverityBadge from '../ui/SeverityBadge.jsx'
 import { formatTimestamp } from '../../utils/format.js'
@@ -52,6 +53,7 @@ export default function CaseTimeline({ caseRecord }) {
       id: finding.id,
       origin: 'finding',
       at: finding.observedAt,
+      timeSource: finding.observedAtSource,
       severity: finding.severity ?? 'INFO',
       kind: 'finding',
       title: finding.title,
@@ -87,6 +89,7 @@ export default function CaseTimeline({ caseRecord }) {
   if (events.length === 0) {
     return (
       <div className="case-timeline">
+        <EventChart caseRecord={caseRecord} />
         <Panel title="Timeline" subtitle="Chronological event view">
           <div className="case-timeline__empty">
             <Icon name="timeline" size={16} className="case-timeline__empty-icon" />
@@ -102,10 +105,11 @@ export default function CaseTimeline({ caseRecord }) {
 
   return (
     <div className="case-timeline">
+      <EventChart caseRecord={caseRecord} />
       <Panel
         className="case-timeline__panel"
-        title="Timeline"
-        subtitle={`${events.length} events · ${caseRecord?.findings?.length ?? 0} findings merged with activity`}
+        title="Findings and case activity"
+        subtitle={`${events.length} entries · Ranked findings and case activity · Local time`}
         action={
           <button
             type="button"
@@ -175,7 +179,8 @@ export default function CaseTimeline({ caseRecord }) {
                       </time>
                       <SeverityBadge severity={event.severity} size="sm" />
                       <span className="tl-event__origin">
-                        {event.origin === 'finding' ? 'Finding' : 'Activity'}
+                        {event.origin === 'activity' ? 'Activity' :
+                          event.timeSource === 'ingestion' ? 'Finding · upload time' : 'Finding'}
                       </span>
                     </div>
                     <p className="tl-event__title">{event.title}</p>

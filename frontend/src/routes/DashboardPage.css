@@ -99,3 +99,21 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.dashboard-distributions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+}
+.distribution-row {
+  display: grid;
+  grid-template-columns: 7rem 1fr 6rem;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  text-transform: capitalize;
+}
+.distribution-row + .distribution-row { margin-top: 9px; }
+.distribution-row strong { color: var(--text-primary); text-align: right; }
+.distribution-row div { height: 7px; background: var(--border-default); border-radius: 5px; }
+.distribution-row div span { display: block; height: 100%; min-width: 2px; border-radius: inherit; }

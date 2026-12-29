@@ -1,6 +1,15 @@
 .case-workspace {
   max-width: 1720px;
 }
+.case-workspace__status {
+  display: flex;
+  align-items: center;
+  gap: 6px 22px;
+  flex-wrap: wrap;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.case-workspace__status button { margin-left: auto; }
 
 /* ---- Loading ------------------------------------------------------------ */
 

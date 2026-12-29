@@ -23,13 +23,13 @@ export const NAV_ITEMS = [
   {
     label: 'Analysis & triage',
     path: '/analysis',
-    icon: 'analysis',
+    icon: 'triage',
     phase: 'Artifact explorer over the anomaly detection pipeline',
   },
   {
     label: 'YARA rules',
     path: '/yara-rules',
-    icon: 'analysis',
+    icon: 'shield',
     phase: 'Manage signatures for new scans',
   },
   {

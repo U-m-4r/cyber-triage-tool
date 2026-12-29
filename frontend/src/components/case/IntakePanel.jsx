@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { notifyCaseChange } from '../../utils/caseRefresh.js'
 import { Link } from 'react-router-dom'
 import useApi from '../../hooks/useApi.js'
 import { postFile } from '../../services/apiClient.js'
@@ -56,6 +57,7 @@ export default function IntakePanel({ caseId, onComplete, networkOnly = false })
       const data = await postFile(path, file, { data: { caseId, ...(network ? {detector} : {}), ...(kind === 'cicids2018' ? {dataset:'cse-cic-ids2018'} : {}), ...(!['native','cicids2017','cicids2018'].includes(kind) ? { kind } : {}) } })
       if (data.persisted === false || (data.stored == null && !data.persisted)) throw new Error('Processing finished but persistence was not confirmed.')
       setResult(data)
+      notifyCaseChange(caseId)
     } catch (err) {
       setError(err.message)
     } finally {

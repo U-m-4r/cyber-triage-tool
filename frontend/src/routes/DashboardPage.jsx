@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { onCaseChange } from '../utils/caseRefresh.js'
 import { Link } from 'react-router-dom'
 import Panel from '../components/dashboard/Panel.jsx'
 import StatCard from '../components/dashboard/StatCard.jsx'
@@ -14,6 +15,7 @@ import './DashboardPage.css'
 
 export default function DashboardPage() {
   const [revision, refresh] = useState(0)
+  useEffect(() => onCaseChange(() => refresh(value => value + 1)), [])
   const [selectedCaseId, setSelectedCaseId] = useState(null)
   const { data, loading, error } = useApi('/dashboard', revision)
   const dashboardError = error || (!loading && !isDashboardResponse(data) ? 'The backend returned an invalid dashboard response' : null)
@@ -47,28 +49,35 @@ export default function DashboardPage() {
               <>
                 {' · '}
                 <span className="page-head__sync">
-                  last pipeline sync {formatTimestamp(triage.scoredAt)}
+                  selected case scored {formatTimestamp(triage.scoredAt)}
                 </span>
               </>
             )}
           </p>
         </div>
-
-
+        <button className="panel-link" onClick={() => refresh(v => v + 1)}>Refresh dashboard</button>
       </header>
 
-      <button onClick={() => refresh(v => v + 1)}>Refresh dashboard</button>
       <section className="metric-grid" aria-label="Case metrics">
         {metrics.map((metric) => (
           <StatCard key={metric.id} metric={metric} />
         ))}
       </section>
 
-      <div className="distribution">
-        {[['Severity distribution', data?.severityDistribution], ['Artifact categories', data?.artifactTypes]].map(([label, values]) => <section key={label}>
-          <h2>{label}</h2>{!values?.length ? <p>No scored artifacts.</p> : values.map(b => <label key={b._id}>{b._id}: {b.count}
-            <meter min="0" max={values.reduce((sum, v) => sum + v.count, 0)} value={b.count} /></label>)}
-        </section>)}
+      <div className="dashboard-distributions">
+        {[['Severity distribution', data.severityDistribution], ['Artifact categories', data.artifactTypes]].map(([title, values]) => {
+          const total = values?.reduce((sum, row) => sum + row.count, 0)
+          return <Panel key={title} title={title}>
+            {!total ? <p>No scored artifacts.</p> : values.map(row => (
+              <div className="distribution-row tabular" key={row._id}>
+                <span>{String(row._id ?? 'Unknown').replaceAll('_', ' ')}</span>
+                <div aria-hidden="true"><span style={{ width: row.count / total * 100 + '%',
+                  background: `var(--sev-${String(row._id).toLowerCase()}, #819eaa)` }} /></div>
+                <strong>{row.count.toLocaleString()}</strong>
+              </div>
+            ))}
+          </Panel>
+        })}
       </div>
       <div className="dashboard__grid">
         <Panel

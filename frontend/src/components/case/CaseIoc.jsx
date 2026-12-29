@@ -1,265 +1,81 @@
-import { deriveIndicators } from '../../utils/relationships.js'
 import { useMemo, useState } from 'react'
+import { relationshipEdges } from '../../utils/relationships.js'
 import Panel from '../dashboard/Panel.jsx'
-import Icon from '../ui/Icon.jsx'
 import SeverityBadge from '../ui/SeverityBadge.jsx'
 import './CaseIoc.css'
 
-const TYPE_META = {
-  host: { label: 'Hosts', icon: 'host' },
-  network: { label: 'Network endpoints', icon: 'network' },
-  technique: { label: 'ATT&CK techniques', icon: 'triage' },
-  file: { label: 'Evidence files', icon: 'file' },
-  registry: { label: 'Registry keys', icon: 'registry' },
-}
+const PAGE_SIZE = 6
 
-const TYPE_ORDER = ['network', 'file', 'registry', 'technique', 'host']
-/**
- * IOC Graph tab of the case workspace.
- *
- * @param {{ caseRecord: object }} props
- */
 export default function CaseIoc({ caseRecord }) {
-  const [typeFilter, setTypeFilter] = useState('ALL')
-
-  const findings = Array.isArray(caseRecord?.findings) ? caseRecord.findings : []
-  const indicators = useMemo(() => deriveIndicators(findings), [findings])
-  const declaredTotal = caseRecord?.counts?.iocs
-
-  const presentTypes = useMemo(
-    () => TYPE_ORDER.filter((t) => indicators.some((i) => i.type === t)),
-    [indicators],
-  )
-
-  const filtered = useMemo(
-    () => (typeFilter === 'ALL' ? indicators : indicators.filter((i) => i.type === typeFilter)),
-    [indicators, typeFilter],
-  )
-
-  const explanation = <section className="integration-page">
-    <h2>How to read this view</h2>
-    <p>IOC means indicator of compromise. This view groups evidence files, network references and registry sources mentioned in saved findings. An entity is a reference for investigation, not a confirmed IOC.</p>
-    <p>Left nodes are recorded hosts; right nodes are referenced entities. A line means a finding links that host to that entity. Colors show the highest risk among its findings. “Refs” counts findings that mention the entity, not attacks or uploads.</p>
-    <p>Evidence filenames refer to uploaded sources, not individual files inside a disk image. YARA pattern matches are listed separately. Only the case’s saved ranked findings (up to 100) contribute to this view.</p>
-  </section>
-
-  const recordedHits = (caseRecord?.iocs || []).length > 0 && <section className="integration-page">
-    <h3>Recorded YARA matches</h3><p>Rule matches identify patterns for review; they do not prove compromise.</p>
-    <ul>{caseRecord.iocs.map((hit, index) => <li key={`${hit.rule}-${index}`}>
-      <strong>{hit.rule}</strong> — {hit.target} · {hit.meta?.description || 'Pattern matched'}
-    </li>)}</ul></section>
-
-  if (indicators.length === 0) {
-    return (
-      <div className="case-ioc">
-        {explanation}
-        {recordedHits}
-        <Panel
-          title="Evidence relationships"
-          subtitle={
-            typeof declaredTotal === 'number'
-              ? `${declaredTotal} indicators counted during intake`
-              : 'Indicator relationships'
-          }
-        >
-          <div className="case-ioc__empty">
-            <Icon name="graph" size={16} className="case-ioc__empty-icon" />
-            <p className="case-ioc__empty-copy">
-              No supported entities were found in the saved findings. YARA matches, when present, are listed separately above.
-            </p>
-          </div>
-        </Panel>
-      </div>
-    )
+  const { records, truncated } = caseRecord.visual
+  const matches = caseRecord.iocs || []
+  const edges = useMemo(() => relationshipEdges(records, matches, caseRecord.findings), [caseRecord])
+  const [type, setType] = useState('')
+  const [page, setPage] = useState(0)
+  const [selected, select] = useState(null)
+  const filtered = edges.filter(edge => !type || edge.type === type)
+  const start = page * PAGE_SIZE
+  const visible = filtered.slice(start, start + PAGE_SIZE)
+  const focus = visible.find(edge => edge.key === selected)
+  const groups = new Map()
+  for (const edge of visible) {
+    const key = JSON.stringify([edge.leftType, edge.left])
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(edge)
   }
 
-  return (
-    <div className="case-ioc">
-      {explanation}
-      {recordedHits}
-      <div className="case-ioc__controls" role="group" aria-label="Filter indicators by type">
-        <span className="case-ioc__count">
-          <strong className="tabular">{indicators.length}</strong> entities referenced by{' '}
-          {findings.length} findings
-          {typeof declaredTotal === 'number' && (
-            <span className="case-ioc__count-note"> · {declaredTotal} YARA matches recorded at intake</span>
-          )}
-        </span>
-        <div className="case-ioc__chips">
-          <TypeChip active={typeFilter === 'ALL'} onClick={() => setTypeFilter('ALL')}>
-            All
-          </TypeChip>
-          {presentTypes.map((type) => (
-            <TypeChip key={type} active={typeFilter === type} onClick={() => setTypeFilter(type)}>
-              {TYPE_META[type]?.label ?? type}
-            </TypeChip>
-          ))}
+  return <div className="case-ioc">
+    <Panel title="Evidence relationships" subtitle={
+      `${edges.length} links · ${truncated ? 'Top ' : ''}${records.length} of ${caseRecord.counts.artifacts.toLocaleString()} artifacts · ${matches.length} YARA matches`
+    }>
+      {edges.length ? <>
+        <div className="graph-controls">
+          <label>Show <select value={type} onChange={e => { setType(e.target.value); setPage(0); select(null) }}>
+            <option value="">All relationships</option>
+            {[...new Set(edges.map(edge => edge.type))].map(t => <option key={t}>{t}</option>)}
+          </select></label>
+          <span>Links {start + 1}–{start + visible.length} of {filtered.length}</span>
+          {filtered.length > PAGE_SIZE && <>
+            <button disabled={!page} onClick={() => setPage(page - 1)}>Previous</button>
+            <button disabled={start + PAGE_SIZE >= filtered.length} onClick={() => setPage(page + 1)}>Next</button>
+          </>}
         </div>
-      </div>
-
-      <div className="case-ioc__layout">
-        <Panel className="case-ioc__list-panel" title="Referenced entities" subtitle="Grouped by type; refs count findings" flush>
-          <IndicatorGroups
-            indicators={filtered}
-            types={typeFilter === 'ALL' ? presentTypes : [typeFilter]}
-          />
-        </Panel>
-
-        <Panel
-          className="case-ioc__graph-panel"
-          title="Relationships"
-          subtitle="Host to indicator edges"
-        >
-          <RelationshipGraph indicators={filtered} />
-        </Panel>
-      </div>
-    </div>
-  )
-}
-
-function TypeChip({ active, onClick, children }) {
-  return (
-    <button
-      type="button"
-      className={`case-ioc__chip${active ? ' case-ioc__chip--active' : ''}`}
-      onClick={onClick}
-      aria-pressed={active}
-    >
-      {children}
-    </button>
-  )
-}
-
-function IndicatorGroups({ indicators, types }) {
-  return (
-    <div className="case-ioc__groups">
-      {types.map((type) => {
-        const rows = indicators.filter((i) => i.type === type)
-        if (rows.length === 0) return null
-        return (
-          <section className="ioc-group" key={type}>
-            <h3 className="ioc-group__head eyebrow">
-              <Icon name={TYPE_META[type]?.icon ?? 'shield'} size={12} />
-              {TYPE_META[type]?.label ?? type} ({rows.length})
-            </h3>
-            <ul className="ioc-group__list">
-              {rows.map((ind) => (
-                <li className="ioc-item" key={ind.id}>
-                  <span className="ioc-item__value mono" title={ind.value}>
-                    {ind.value}
-                  </span>
-                  <span className="ioc-item__hosts">
-                    {ind.hosts.length > 0 ? ind.hosts.join(', ') : '—'}
-                  </span>
-                  <span className="ioc-item__refs tabular">
-                    {ind.findingIds.length} ref{ind.findingIds.length === 1 ? '' : 's'}
-                  </span>
-                  <SeverityBadge severity={ind.severity} size="sm" />
-                </li>
-              ))}
-            </ul>
-          </section>
-        )
-      })}
-    </div>
-  )
-}
-
-function truncate(str, max) {
-  if (typeof str !== 'string') return ''
-  return str.length > max ? `${str.slice(0, max - 1)}…` : str
-}
-
-/**
- * Lightweight relationship view: hosts on the left, indicators on the right,
- * an edge for every host an indicator was observed on. Deliberately not a
- * force-directed graph — a deterministic two-column layout stays readable and
- * needs no extra dependency. Indicator nodes carry severity by colour; hosts and
- * edges stay neutral.
- */
-function RelationshipGraph({ indicators }) {
-  const hosts = useMemo(() => {
-    const set = new Set()
-    for (const ind of indicators) for (const h of ind.hosts) set.add(h)
-    return [...set]
-  }, [indicators])
-
-  if (indicators.length === 0) {
-    return <p className="case-ioc__graph-empty">No indicators match the current filter.</p>
-  }
-
-  const W = 760
-  const rowH = 34
-  const padY = 22
-  const leftX = 150
-  const rightX = 470
-  const rows = Math.max(hosts.length, indicators.length, 1)
-  const H = rows * rowH + padY * 2
-
-  const nodeY = (index, count) => {
-    const blockH = count * rowH
-    const startY = (H - blockH) / 2 + rowH / 2
-    return startY + index * rowH
-  }
-
-  const hostY = (h) => nodeY(hosts.indexOf(h), hosts.length)
-
-  return (
-    <div className="case-ioc__graph">
-      {hosts.length === 0 && <p className="case-ioc__graph-empty">No host was recorded for these findings, so there are no host connections to draw. The nodes below show referenced entities only.</p>}
-      <svg
-        className="case-ioc__svg"
-        viewBox={`0 0 ${W} ${H}`}
-        width="100%"
-        role="img"
-        aria-label="Host to indicator relationship graph"
-      >
-        {/* Edges first so nodes sit on top. */}
-        {indicators.map((ind, i) => {
-          const iy = nodeY(i, indicators.length)
-          const targets = ind.hosts
-          return targets.map((h, j) => {
-            const hy = h != null ? hostY(h) : H / 2
-            return (
-              <path
-                key={`${ind.id}-edge-${j}`}
-                className="ioc-edge"
-                d={`M ${leftX} ${hy} C ${(leftX + rightX) / 2} ${hy}, ${(leftX + rightX) / 2} ${iy}, ${rightX} ${iy}`}
-                fill="none"
-              />
-            )
-          })
-        })}
-
-        {/* Host nodes */}
-        {hosts.map((h) => {
-          const hy = hostY(h)
-          return (
-            <g key={`host-${h}`} className="ioc-host">
-              <circle className="ioc-host__dot" cx={leftX} cy={hy} r={5} />
-              <text className="ioc-host__label" x={leftX - 14} y={hy} textAnchor="end" dominantBaseline="middle">
-                {truncate(h, 16)}
-                <title>{h}</title>
-              </text>
-            </g>
-          )
-        })}
-
-        {/* Indicator nodes */}
-        {indicators.map((ind, i) => {
-          const iy = nodeY(i, indicators.length)
-          const sevKey = String(ind.severity).toLowerCase()
-          return (
-            <g key={`ind-${ind.id}`} className="ioc-node">
-              <circle className={`ioc-node__dot ioc-node__dot--${sevKey}`} cx={rightX} cy={iy} r={4.5} />
-              <text className="ioc-node__label" x={rightX + 12} y={iy} dominantBaseline="middle">
-                {truncate(ind.value, 34)}
-                <title>{ind.value}</title>
-              </text>
-            </g>
-          )
-        })}
-      </svg>
-    </div>
-  )
+        <div className="graph-map" aria-label="Recorded source and entity connections">
+          {[...groups].map(([key, group]) => <div className="graph-group" key={key}>
+            <div className="graph-source">
+              <span className="eyebrow">{group[0].leftType}</span>
+              <span className="mono">{group[0].left}</span>
+            </div>
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              {group.map((edge, i) => {
+                const y = (i + 0.5) * 100 / group.length
+                return <path key={edge.key} d={`M0 50 C48 50 52 ${y} 100 ${y}`}
+                  className={focus === edge ? 'is-selected' : ''} vectorEffect="non-scaling-stroke" />
+              })}
+            </svg>
+            <div className="graph-targets">
+              {group.map(edge => <button key={edge.key} aria-pressed={edge === focus}
+                onClick={() => select(edge === focus ? null : edge.key)} title={edge.right}>
+                <span className="graph-label">
+                  <span className="eyebrow">{edge.type} · {edge.ids.size} {edge.ids.size === 1 ? 'reference' : 'references'}</span>
+                  <span className="mono">{edge.right}</span>
+                </span>
+                {edge.type !== 'YARA' && <SeverityBadge severity={edge.severity} size="sm" />}
+              </button>)}
+            </div>
+          </div>)}
+        </div>
+        {focus && <p className="graph-selection" role="status">
+          <strong>{focus.left}</strong> → {focus.right} · {focus.ids.size} {focus.type === 'YARA' ? 'recorded matches' : 'linked records'}
+        </p>}
+        <p className="graph-note">Select a node for its full label. Lines link fields recorded together. Severity is the highest linked priority. A link alone does not confirm compromise.</p>
+        {truncated && <p className="graph-note">Showing the 150 highest-ranked artifacts plus saved YARA matches.</p>}
+      </> : <p>No linked fields recorded yet. Upload evidence containing endpoints, files, events or rule matches.</p>}
+    </Panel>
+    {matches.length > 0 && <Panel title="Recorded YARA matches" subtitle="Pattern matches require investigator review">
+      <ul>{matches.map((hit, i) => <li key={i} className="graph-match">
+        <strong>{hit.rule}</strong> · {hit.target} · {hit.meta?.description || 'Pattern matched'}
+      </li>)}</ul>
+    </Panel>}
+  </div>
 }

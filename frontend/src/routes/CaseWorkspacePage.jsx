@@ -18,7 +18,7 @@ import { CASE_TABS } from '../data/navigation.js'
 import { fetchCase } from '../services/caseService.js'
 import '../styles/page.css'
 import './CaseWorkspacePage.css'
-import { subscribeCaseRefresh } from '../utils/caseRefresh.js'
+import { onCaseChange, subscribeCaseRefresh } from '../utils/caseRefresh.js'
 
 /** Case workspace: Evidence owns intake; other tabs read its persisted results. */
 export default function CaseWorkspacePage() {
@@ -39,19 +39,23 @@ function CaseWorkspace() {
   const [revision, setRevision] = useState(0)
   const reload = async () => { setRevision(value => value + 1) }
   const [error, setError] = useState(null)
+  const view = ['timeline', 'ioc-graph'].includes(activeTab) ? activeTab : undefined
 
   useEffect(() => subscribeCaseRefresh(window, document, () => setRevision(value => value + 1)), [])
+  useEffect(() => onCaseChange(() => setRevision(value => value + 1), caseId), [caseId])
 
   useEffect(() => {
     let cancelled = false
     setState(current => current === 'ready' ? 'ready' : 'loading')
     setError(null)
 
-    fetchCase(caseId).then((record) => {
+    const controller = new AbortController()
+    fetchCase(caseId, { view, signal: controller.signal }).then((record) => {
       if (cancelled) return
       if (record !== null && (
         typeof record !== 'object' || Array.isArray(record) || record.id !== caseId ||
-        typeof record.title !== 'string' || typeof record.status !== 'string'
+        typeof record.title !== 'string' || typeof record.status !== 'string' ||
+        (view && (record.visual?.view !== view || !Array.isArray(record.visual.records)))
       )) {
         throw new Error('The backend returned an invalid case record.')
       }
@@ -63,8 +67,9 @@ function CaseWorkspace() {
 
     return () => {
       cancelled = true
+      controller.abort()
     }
-  }, [caseId, activeTab, revision])
+  }, [caseId, activeTab, revision, view])
 
   if (state === 'error') {
     return <div className="page" role="alert"><h1>Case unavailable</h1><p>{error}</p><Link to="/dashboard">Back to Dashboard</Link></div>
@@ -107,24 +112,29 @@ function CaseWorkspace() {
   return (
     <div className="page case-workspace">
       <CaseHeader caseRecord={caseRecord} />
-      <button type="button" onClick={reload}>Refresh case results</button>
-      <p>Evidence ingestion: {caseRecord.ingestionStatus || 'Not verified'}. Investigation workflow: {caseRecord.status} (examiner-managed; ingestion does not close the case). Check Evidence for partial scan coverage.</p>
+      <div className="case-workspace__status">
+        <span>Evidence ingestion · <strong>{caseRecord.ingestionStatus || 'Not verified'}</strong></span>
+        <span>Investigator status · <strong>{caseRecord.status}</strong></span>
+        <button type="button" className="panel-link" onClick={reload}>Refresh case results</button>
+      </div>
       {caseRecord.pendingIntakes?.map(intake => <p role="alert" key={intake.id}>Intake {intake.id}: {intake.status}. {intake.recovery || 'Processing is incomplete; inspect intake history before retrying.'}</p>)}
       <CaseEditor caseRecord={caseRecord} onChange={reload} />
 
-      <p className="case-workspace__workflow">Upload once in Evidence. Review parsed records in Artifacts, scoring in Analysis &amp; triage, events in Timeline, and connections in Relationships. Generate the current report in Reports.</p>
+      {activeTab === 'overview' && <p className="case-workspace__workflow">Check Evidence for scan coverage, Artifacts for parsed records and Analysis &amp; triage for scoring. Ingestion does not close the investigation.</p>}
       <CaseTabs activeTab={activeTab} onSelect={setActiveTab} />
 
-      {activeTab === 'overview' ? (
+      {caseRecord.visual?.view !== view ? (
+        <p role="status">Loading saved case data…</p>
+      ) : activeTab === 'overview' ? (
         <CaseOverview caseRecord={caseRecord} />
       ) : activeTab === 'artifacts' ? (
         <CaseArtifacts key={`${caseId}-${revision}`} caseRecord={caseRecord} />
       ) : activeTab === 'evidence' ? (
         <><IntakePanel key={`intake-${caseId}`} caseId={caseId} onComplete={reload} /><CaseEvidence caseRecord={caseRecord} /><IntakeHistory key={`history-${caseId}`} caseId={caseId} revision={revision} /></>
       ) : activeTab === 'timeline' ? (
-        <CaseTimeline key={revision} caseRecord={caseRecord} />
+        <CaseTimeline key={caseRecord.scoredAt} caseRecord={caseRecord} />
       ) : activeTab === 'ioc-graph' ? (
-        <CaseIoc caseRecord={caseRecord} />
+        <CaseIoc key={caseRecord.scoredAt} caseRecord={caseRecord} />
       ) : activeTab === 'reports' ? (
         <CaseReports key={revision} caseRecord={caseRecord} />
       ) : activeTab === 'analysis' ? (

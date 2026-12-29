@@ -1,0 +1,49 @@
+.event-chart__tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.event-chart__tabs select { margin-left: auto; max-width: 100%; }
+.event-chart__tabs button, .event-chart__tabs select {
+  padding: 5px 10px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.event-chart__tabs button[aria-pressed=true] {
+  color: var(--text-primary);
+  background: var(--bg-panel-hover);
+  border-color: var(--marker-dim);
+}
+.event-chart, .event-chart__axis {
+  display: flex;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  justify-content: space-between;
+  gap: 10px;
+}
+.event-chart { margin: 36px 0 8px; height: 145px; }
+.event-chart__scale { display: flex; flex-direction: column; justify-content: space-between; text-align: right; width: 38px; }
+.event-chart__plot {
+  display: flex;
+  flex: 1;
+  border-bottom: 1px solid var(--border-strong);
+  background: linear-gradient(var(--border-default) 1px, transparent 1px) 0 0 / 100% 25%;
+}
+.event-chart__plot button { flex: 1; display: flex; justify-content: center; align-items: end; min-width: 0; }
+.event-chart__plot button span {
+  position: relative;
+  width: 72%;
+  max-width: 86px;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: #819eaa;
+}
+.event-chart__plot button:hover span, .event-chart__plot button[aria-pressed=true] span { background: #bce6ef; }
+.event-chart__plot b { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); padding-bottom: 3px; }
+.event-chart__axis { margin-left: 48px; flex-wrap: wrap; }
+.event-chart__note, .event-chart__detail { font-size: 13px; color: var(--text-secondary); margin-top: 12px; overflow-wrap: anywhere; }
+.event-chart__detail { padding: 12px; background: var(--bg-inset); overflow-wrap: anywhere; max-height: 150px; overflow: auto; }
+@media (max-width: 767px) {
+  .event-chart__plot b { display: none; }
+  .event-chart__plot button[aria-pressed=true] b { display: block; }
+}
