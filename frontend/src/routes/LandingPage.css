@@ -152,10 +152,6 @@
   .hero-copy {
     width: min(520px, 62vw);
   }
-
-  .hero-copy br {
-    display: none;
-  }
 }
 
 @media (max-width: 860px) {

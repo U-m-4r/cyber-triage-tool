@@ -38,9 +38,7 @@ export default function LandingPage() {
 
             <p className="hero-copy">
               Accelerate digital forensic investigations with automated
-              <br />
               evidence analysis, intelligent IOC detection, AI-powered
-              <br />
               triage, and investigator-focused visualization.
             </p>
 
