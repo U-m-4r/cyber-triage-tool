@@ -125,7 +125,7 @@ class ScanLimits:
             raise ValueError('Scan limits must be positive integers')
 
 
-def analyze_disk_image(filepath, limits=None, rules_dir=None, pe_options=None, yara_enabled=True):
+def analyze_disk_image(filepath, limits=None, rules_dir=None, pe_options=None, yara_enabled=True, yara_changes=None):
     """Read-only raw filesystem analysis. Never scans container bytes as a file.
 
     Native reads are bounded in size; duration is checked between native calls.
@@ -152,8 +152,7 @@ def analyze_disk_image(filepath, limits=None, rules_dir=None, pe_options=None, y
         engine_status, rule_error = 'YARA_UNAVAILABLE', yara_scanner.UNAVAILABLE_REASON or 'Disabled by deployment configuration'
     else:
         try:
-            rules = yara_scanner.compile_rules(directory)
-            rule_id = yara_scanner.ruleset_id(directory)
+            rules, rule_id = yara_scanner.active_rules(directory, yara_changes)
             if rules is None:
                 engine_status, rule_error = 'RULES_NOT_CONFIGURED', 'No YARA rules loaded'
         except Exception as exc:

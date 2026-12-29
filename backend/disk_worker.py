@@ -13,7 +13,7 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             result = analyze_disk_image(options['path'], limits=ScanLimits(**options['limits']),
                 rules_dir=options.get('rules_dir'), pe_options=options.get('pe_options'),
-                yara_enabled=options.get('yara_enabled', True))
+                yara_enabled=options.get('yara_enabled', True), yara_changes=options.get('yara_changes'))
         # The parent owns this private path; no recovered evidence is executed.
         Path(sys.argv[1]).write_text(json.dumps({'result':result}, allow_nan=False), encoding='utf-8')
     except Exception as exc:

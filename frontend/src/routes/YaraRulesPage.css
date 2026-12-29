@@ -1,0 +1,31 @@
+.yara-page { max-width: 1100px; margin: auto; }
+.yara-page h1 { margin-right: auto; }
+.yara-list { border: 1px solid #364451; border-radius: 8px; }
+.yara-list article {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+.yara-list article + article { border-top: 1px solid #364451; }
+.yara-list article > div:first-child { flex: 1 1 320px; min-width: 0; }
+.yara-list strong, .yara-page textarea { font-family: monospace; }
+.yara-list p { color: #c4cdda; margin: 6px 0; }
+.yara-list small { color: #a5b4c4; }
+.yara-page button[role=switch] { min-width: 100px; }
+.yara-page button[aria-checked=true] { background: #123b37; color: #95edd9; border-color: #32796b; }
+.yara-page button.yara-primary { color: #071c21; background: #66d6dd; font-weight: 600; }
+.yara-page dialog {
+  margin: auto;
+  padding: 12px 24px;
+  width: min(740px, 94vw);
+  color: #edf3f9;
+  background: #10171f;
+  border: 1px solid #47505c;
+  border-radius: 10px;
+}
+.yara-page dialog::backdrop { background: #030b14b8; }
+.yara-page textarea { width: 100%; resize: vertical; line-height: 1.5; }

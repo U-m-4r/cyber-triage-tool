@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import useApi from '../../hooks/useApi.js'
 import { postFile } from '../../services/apiClient.js'
 import ScreeningSummary from './ScreeningSummary.jsx'
@@ -76,7 +77,8 @@ export default function IntakePanel({ caseId, onComplete, networkOnly = false })
     <button type="button" onClick={() => refresh(v => v + 1)} disabled={pending}>Refresh service status</button>
     {rules.data?.yara && <details><summary>Configured YARA rules: {rules.data.yara.compiled_rules} compiled · {rules.data.yara_enabled ? 'Enabled' : 'Disabled'}</summary>
       <p>{rules.data.yara.limitation}</p><p>Ruleset: <code>{rules.data.yara.ruleset_id}</code></p>
-      {rules.data.yara.rules.map(rule => <p key={`${rule.source}:${rule.name}`}>{rule.name} · {rule.meta.demonstration ? 'Demonstration / starter' : 'Investigation review indicator'} · {rule.meta.description}</p>)}
+      <Link to="/yara-rules">Manage YARA rules</Link>
+      {rules.data.yara.rules.map(rule => <p key={`${rule.source}:${rule.name}`}>{rule.name} · {rule.enabled ? 'Enabled' : 'Disabled'} · {rule.meta.description}</p>)}
     </details>}
     {rules.error && <p>Rule inventory unavailable: {rules.error}. Check saved per-evidence scan coverage.</p>}
     {network && selectedModel && <details><summary>Selected detector provenance</summary><pre>{JSON.stringify(selectedModel, null, 2)}</pre></details>}

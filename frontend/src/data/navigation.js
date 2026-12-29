@@ -27,6 +27,12 @@ export const NAV_ITEMS = [
     phase: 'Artifact explorer over the anomaly detection pipeline',
   },
   {
+    label: 'YARA rules',
+    path: '/yara-rules',
+    icon: 'analysis',
+    phase: 'Manage signatures for new scans',
+  },
+  {
     label: 'Timeline',
     path: '/timeline',
     icon: 'timeline',

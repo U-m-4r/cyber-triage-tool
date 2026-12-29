@@ -38,7 +38,8 @@ request. Per-parser limits are separate and visible in capabilities.
 | `GET /api/ingestions` | Paginated saved intake records. |
 | `GET /api/cases/<case_id>/evidence/<intake_id>/original` | Download verified archived bytes. Returns 410 for an original that is unavailable and 409 on archive integrity failure. |
 | `GET /api/forensics/capabilities` | Available parsers, optional scanners and providers, and effective limits. |
-| `GET /api/forensics/rules` | YARA availability, compiled rules and ruleset identity, plus the separate forensic heuristic inventory. |
+| `GET /api/forensics/rules` | YARA inventory including disabled rules, active count, ruleset identity, editable source, revision and base ID, plus the separate forensic heuristic inventory. |
+| `POST /api/forensics/rules` | Save one rule with JSON fields `text`, `enabled`, `revision` and `base_id` from the current inventory. Supply `name` for edits and toggles. Returns the updated inventory, 400 for invalid rules or 409 for stale edits. |
 
 Duplicate successful case intakes reuse the existing intake when the same
 identity is found. Failed publication rolls back writes where possible or

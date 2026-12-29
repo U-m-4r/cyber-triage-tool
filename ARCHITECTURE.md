@@ -100,6 +100,12 @@ never initiate reanalysis.
   Completed no-match records can score zero. YARA and PE results have
   evidence-specific semantics. Unavailable scanners contribute coverage
   limitations.
+- The YARA rules page manages workspace-wide changes through the intake
+  blueprint. MongoDB stores overrides in `yara_settings` per configured rules
+  directory. Uploads and disk workers compile enabled rules and record the
+  effective ruleset ID. The five bundled definitions remain available for
+  restoration. Rule management uses the same access policy as other workspace
+  edits. Existing results keep their recorded ruleset.
 - [Static PE classification](docs/pe_malware.md) uses a 4 MiB worker input
   ceiling for standalone uploads and complete files read from disk images.
   Deployments can lower that ceiling. The Issue 7 evaluation keeps its

@@ -10,7 +10,7 @@ from flask import Blueprint, current_app, g, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
 
-from backend import screening
+from backend import screening, yara_management
 from backend.db import DatabaseUnavailable
 from backend.integration import LIVE_CASES, linked_case_query, now, pagination
 from backend.routes.models import (
@@ -373,12 +373,25 @@ def create_intake_blueprint(*, check_connection, get_db, persist_intake):
                          download_name=secure_filename(source.get('label')) or 'evidence.bin', conditional=False)
 
 
-    @blueprint.route('/api/forensics/rules', methods=['GET'])
+    @blueprint.route('/api/forensics/rules', methods=['GET', 'POST'])
     def configured_rule_inventory():
         if not yara_scanner.AVAILABLE:
             return _api_error(yara_scanner.UNAVAILABLE_REASON, 503, 'YARA_UNAVAILABLE')
+        directory = current_app.config.get('YARA_RULES_DIR') or yara_scanner.DEFAULT_RULES_DIR
         try:
-            inventory = yara_scanner.inventory(current_app.config.get('YARA_RULES_DIR') or yara_scanner.DEFAULT_RULES_DIR)
+            if request.method == 'POST':
+                if current_app.config['DB_MODE'] != 'mongo':
+                    return _api_error('Rule changes require MongoDB.', 503, 'DATABASE_UNAVAILABLE')
+                payload = request.get_json(silent=True)
+                if not isinstance(payload, dict):
+                    return _api_error('Expected a JSON object.', 400, 'INVALID_RULE')
+                inventory = yara_management.save(directory, get_db(), payload)
+            else:
+                inventory = yara_management.catalog(directory, yara_management.load_state(directory))
+        except yara_management.StaleRules:
+            return _api_error('Rules changed elsewhere. Reload the list before saving.', 409, 'STALE_RULES')
+        except ValueError as exc:
+            return _api_error(str(exc), 400, 'INVALID_RULE')
         except Exception:
             return _api_error('Configured YARA rules could not compile; inspect scanner diagnostics.', 503, 'YARA_RULES_INVALID')
         from ml.risk_scorer import RULES

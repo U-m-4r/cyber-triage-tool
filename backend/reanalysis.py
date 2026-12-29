@@ -43,7 +43,7 @@ def reanalyze_evtx(db, case_id, filepath, config):
         if (len(stored) != len(rows) or {str(d.get('RecordID')) for d in stored} != set(by_record)):
             raise ValueError('Stored records differ from original evidence; no automatic replacement allowed')
     custody = {'sha256':digest,'size_bytes':path.stat().st_size,'original_filename':sources[0]['label']}
-    hits, yara = screening.raw_yara(str(path), custody, config)
+    hits, yara = screening.raw_yara(str(path), custody, config, db=db)
     coverage = screening.summarize(str(path), custody, 'evtx', scored, config,
                                   parsing=parsing, iocs=hits, yara=yara)
     # YARA/IOC changes need a separate explicit intake; this workflow updates event rules only.

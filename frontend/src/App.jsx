@@ -9,9 +9,10 @@ import CasesPage from './routes/CasesPage.jsx'
 import WorkspaceModule from './routes/WorkspaceModule.jsx'
 import { NAV_ITEMS } from './data/navigation.js'
 import EvaluationPage from './routes/EvaluationPage.jsx'
+import YaraRulesPage from './routes/YaraRulesPage.jsx'
 
 export default function App() {
-  const laterModules = NAV_ITEMS.filter((item) => !['/dashboard', '/cases', '/evaluations'].includes(item.path))
+  const laterModules = NAV_ITEMS.filter((item) => !['/dashboard', '/cases', '/evaluations', '/yara-rules'].includes(item.path))
 
   return (
     <Routes>
@@ -22,6 +23,7 @@ export default function App() {
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/cases" element={<CasesPage />} />
         <Route path="/evaluations" element={<EvaluationPage />} />
+        <Route path="/yara-rules" element={<YaraRulesPage />} />
         <Route path="/cases/:caseId" element={<CaseWorkspacePage />} />
         {laterModules.map((item) => (
           <Route

@@ -10,6 +10,8 @@ researchers" (virustotal.github.io/yara).
 """
 import os
 import hashlib
+import re
+from pathlib import Path
 
 try:
     import yara
@@ -60,6 +62,39 @@ def ruleset_id(rules_dir=DEFAULT_RULES_DIR):
         with open(path, 'rb') as source:
             digest.update(source.read())
     return digest.hexdigest()
+
+
+def declarations(text):
+    return list(re.finditer(r'(?m)^rule\s+(\w+)\b', text))
+
+
+def active_rules(directory, changes):
+    """Compile the exact enabled sources and fingerprint the same snapshot."""
+    if not changes or all(change['custom'] and not change['enabled'] for change in changes.values()):
+        return compile_rules(directory), ruleset_id(directory)
+    sources = {}
+    for namespace, path in _collect_rule_files(directory).items():
+        text = Path(path).read_text(encoding='utf-8-sig')
+        starts = declarations(text)
+        end = len(text)
+        for start in reversed(starts):
+            change = changes.get(start[1])
+            if change and not change['custom']:
+                replacement = change['text'] + '\n' if change['enabled'] else ''
+                text = text[:start.start()] + replacement + text[end:]
+            end = start.start()
+        if text.strip():
+            sources[namespace] = text
+    for name, change in changes.items():
+        if change['custom'] and change['enabled']:
+            sources['dashboard_' + name] = change['text']
+    digest = hashlib.sha256()
+    for namespace, source in sorted(sources.items()):
+        digest.update(namespace.encode() + b'\x00' + source.encode() + b'\x00')
+    rules = yara.compile(sources=sources, includes=False) if sources else None
+    if rules is not None and not list(rules):
+        rules = None
+    return rules, digest.hexdigest()
 
 
 def inventory(rules_dir=DEFAULT_RULES_DIR):

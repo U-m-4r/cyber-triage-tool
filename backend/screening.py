@@ -18,6 +18,7 @@ import os
 import signal
 
 from forensics import yara_scanner
+from backend.yara_management import load_state
 from ml.risk_scorer import RULES
 
 VERSION = 'unified-screening-v1'
@@ -32,7 +33,9 @@ def scan_disk_image(path, *, limits, rules_dir=None, pe_options=None, yara_enabl
     fd, output = tempfile.mkstemp(suffix='.json')
     os.close(fd)
     try:
+        directory = rules_dir or yara_scanner.DEFAULT_RULES_DIR
         options = dict(path=str(Path(path).resolve()), limits=asdict(limits),
+                       yara_changes=load_state(directory)['changes'] if yara_enabled else {},
                        rules_dir=rules_dir, pe_options=pe_options, yara_enabled=yara_enabled)
         try:
             with subprocess.Popen([sys.executable, '-m', 'backend.disk_worker', output],
@@ -135,7 +138,7 @@ def module(name, status='NOT_APPLICABLE', scope='none', examined=0, skipped=0,
             'processing_seconds': round(seconds, 6), 'reason': reason}
 
 
-def raw_yara(path, custody, config):
+def raw_yara(path, custody, config, *, db=None):
     started = time.monotonic()
     scope = 'individual_file_bytes' if identify(path) == 'pe' else 'uploaded_container_bytes'
     size = custody['size_bytes']
@@ -150,8 +153,7 @@ def raw_yara(path, custody, config):
                           reason=f'Container exceeds {maximum} byte scan limit; no prefix-only verdict')
     rule_id = None
     try:
-        rule_id = yara_scanner.ruleset_id(rules_dir)
-        rules = yara_scanner.compile_rules(rules_dir)
+        rules, rule_id = yara_scanner.active_rules(rules_dir, load_state(rules_dir, db)['changes'])
         if rules is None:
             return [], module('YARA', 'UNAVAILABLE', scope, skipped=1, identifier=rule_id,
                               reason='RULES_NOT_CONFIGURED')
