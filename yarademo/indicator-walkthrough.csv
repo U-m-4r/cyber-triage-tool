@@ -1,0 +1,6 @@
+FileName,FilePath,FileSizeBytes,Indicator,Comment
+glossary.txt,/lab/glossary.txt,320,PowerShell,"Demo 1 of 2. This shell name is the first string required by the bundled Suspicious_PowerShell_EncodedCommand rule."
+options.txt,/lab/options.txt,215,-EncodedCommand,"Demo 2 of 2. This option supplies the second string. YARA scans the whole CSV so the two strings can appear on separate rows. Both entries are plain text."
+inventory.txt,/lab/inventory.txt,120,C:\Temp\example.exe,"The bundled Executable_Dropped_In_Temp rule recognizes this example path. The path is a text reference and the CSV contains no executable."
+marker.txt,/lab/marker.txt,96,LAB_MARKER_2026,"Optional. In YARA rules choose Add rule and save the prefilled Lab_Marker example. Upload this CSV again to see a third match."
+notes.txt,/lab/notes.txt,84,ordinary text,"All five listed files are fictional. Upload this CSV under File listing. Expect two YARA matches with the five defaults enabled. Matches describe the CSV as a whole."
